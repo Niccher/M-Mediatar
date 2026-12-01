@@ -31,7 +31,6 @@ mkdocs.yml
 *.mediatar.bak
 *.mediatar.tmp
 mediatar_export*
-TestMedia.java
 logs/
 *.log
 

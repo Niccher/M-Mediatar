@@ -11,7 +11,7 @@ flowchart TB
     subgraph TestingPyramid [Testing Layers]
         Unit[Unit Tests\nJUnit 5: Serialization, Math, DTO validation]
         Integration[Integration & Subprocess Tests\nFFmpeg pipe tests & transcoding checks]
-        MediaSmoke[Media Engine Smoke Tests\nTestMedia.java: JavaFX GStreamer playback verification]
+        MediaSmoke[Media Engine Smoke Tests\nFFprobe & GStreamer runtime verification]
         DocLint[Automated Quality Gates\nlint-docs.py: Spec compliance & link verification]
     end
 ```
@@ -48,24 +48,20 @@ void testProjectSerializerRoundTrip() throws Exception {
 
 ---
 
-## 2. Media Playback Smoke Test (`TestMedia.java`)
+## 2. Native Toolchain & Packaging Smoke Tests
 
-The repository includes a standalone test file `TestMedia.java` to verify that JavaFX Media can successfully link to native GStreamer libraries:
+Verify that `ffmpeg`, `ffprobe`, GStreamer plugins, and the portable binary build cleanly on the target workstation:
 
 ```bash
-# Compile and run TestMedia
-javac --module-path /usr/share/openjfx/lib \
-      --add-modules javafx.media \
-      TestMedia.java
+# Verify native CLI dependencies
+command -v ffmpeg ffprobe
 
-java --module-path /usr/share/openjfx/lib \
-     --add-modules javafx.media \
-     -DGST_PLUGIN_PATH=/usr/lib/x86_64-linux-gnu/gstreamer-1.0 \
-     -Djava.library.path=/usr/lib/x86_64-linux-gnu/gstreamer-1.0 \
-     TestMedia
+# Verify documentation links, Mermaid blocks, and secret hygiene
+python3 scripts/lint-docs.py .
+
+# Build and verify the single-file cross-distro portable executable
+./scripts/build-binary.sh --portable
 ```
-
-If GStreamer is correctly linked, the program prints `Success` and exits.
 
 ---
 

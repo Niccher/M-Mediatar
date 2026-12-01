@@ -8,7 +8,7 @@
 <?import com.nicch.mediatar.TimelinePane?>
 
 <BorderPane fx:id="rootPane" prefHeight="720.0" prefWidth="1024.0"
-            xmlns="http://javafx.com/javafx/21" xmlns:fx="http://javafx.com/fxml/1"
+            xmlns="http://javafx.com/javafx/22" xmlns:fx="http://javafx.com/fxml/1"
             fx:controller="com.nicch.mediatar.MainWorkhorse">
 
     <top>
@@ -18,11 +18,14 @@
                     <MenuItem text="Open Media File..." onAction="#handleImportAction"/>
                     <MenuItem text="Save Project" onAction="#handleSaveAction"/>
                     <MenuItem text="Open Project..." onAction="#handleLoadAction"/>
-                    <MenuItem text="Export Video" onAction="#handleExportAction"/>
+                    <MenuItem text="Export Video" onAction="#handleExportAction" accelerator="Shortcut+E"/>
                     <SeparatorMenuItem/>
                     <MenuItem text="Exit" onAction="#handleExit"/>
                 </Menu>
                 <Menu text="Edit">
+                    <MenuItem text="Undo" onAction="#handleUndo" accelerator="Shortcut+Z"/>
+                    <MenuItem text="Redo" onAction="#handleRedo" accelerator="Shortcut+Y"/>
+                    <SeparatorMenuItem/>
                     <MenuItem text="Delete Selected Clip" onAction="#deleteSelectedClip"/>
                 </Menu>
                 <Menu text="View Themes">

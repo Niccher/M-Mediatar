@@ -3,6 +3,7 @@ package com.nicch.mediatar;
 import javafx.application.Platform;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
+import javafx.collections.transformation.FilteredList;
 import javafx.fxml.FXML;
 import javafx.scene.control.*;
 import javafx.scene.input.*;
@@ -19,14 +20,25 @@ import javafx.scene.Parent;
 import javafx.fxml.FXMLLoader;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.HashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
+/**
+ * Primary JavaFX workspace controller ({@code mainworkhorse.fxml}) coordinating the
+ * Media Pool, dual-layer preview ({@code V1}/{@code V2}) with text overlays, 16-band VU meter,
+ * clip property inspector, timeline playback clock, and project save/load/export workflows.
+ */
 public class MainWorkhorse {
 
     @FXML private BorderPane rootPane;
+    @FXML private TextField searchField;
     @FXML private ListView<MediaItem> mediaListView;
     @FXML private StackPane previewContainer;
     @FXML private MediaView mediaView;
@@ -80,6 +92,7 @@ public class MainWorkhorse {
     private ProgressBar[] vuBars = new ProgressBar[16];
 
     private ObservableList<MediaItem> mediaItems = FXCollections.observableArrayList();
+    private FilteredList<MediaItem> filteredMediaItems;
     private MediaPlayer currentMediaPlayer;
     private boolean isMuted = false;
     private double previousVolume = 0.8;
@@ -96,6 +109,10 @@ public class MainWorkhorse {
     private Map<Integer, MediaPlayer> audioPlayers = new HashMap<>();
     private javafx.animation.AnimationTimer timelineTimer;
     private long lastTimerUpdate = 0;
+    private static final int MAX_UNDO_HISTORY = 50;
+    private final java.util.Deque<List<List<TimelineClip>>> undoStack = new java.util.ArrayDeque<>();
+    private final java.util.Deque<List<List<TimelineClip>>> redoStack = new java.util.ArrayDeque<>();
+    private boolean hasUnsavedChanges = false;
     public enum TrackType { TEXT, VIDEO, AUDIO }
 
     public static class MediaItem {
@@ -129,26 +146,50 @@ public class MainWorkhorse {
             }
         }
 
+        private static final int MAX_PEAK_BYTES = 5 * 1024 * 1024; // 5 MB cap (~27h at 50 Hz mono s8)
+        private static final ScheduledExecutorService PROBE_WATCHDOG = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "mediatar-probe-watchdog");
+            t.setDaemon(true);
+            return t;
+        });
+
         private double probeDuration(File mediaFile) {
+            Process p = null;
+            ScheduledFuture<?> killer = null;
             try {
                 ProcessBuilder pb = new ProcessBuilder(
                     "ffprobe", "-v", "error", "-show_entries", "format=duration",
                     "-of", "default=noprint_wrappers=1:nokey=1", mediaFile.getAbsolutePath()
                 );
-                Process p = pb.start();
-                try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream()))) {
-                    String line = reader.readLine();
-                    if (line != null && !line.trim().isEmpty()) {
-                        double dur = Double.parseDouble(line.trim());
-                        if (dur > 0) return dur;
-                    }
+                pb.redirectError(ProcessBuilder.Redirect.DISCARD);
+                p = pb.start();
+                final Process proc = p;
+                killer = PROBE_WATCHDOG.schedule(proc::destroyForcibly, 10, TimeUnit.SECONDS);
+                String line;
+                try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+                    line = reader.readLine();
                 }
-            } catch (Exception ignored) {}
+                if (!p.waitFor(10, TimeUnit.SECONDS)) {
+                    p.destroyForcibly();
+                    return 5.0;
+                }
+                if (line != null && !line.trim().isEmpty()) {
+                    double dur = Double.parseDouble(line.trim());
+                    if (dur > 0 && Double.isFinite(dur)) return dur;
+                }
+            } catch (Exception ignored) {
+                if (p != null && p.isAlive()) {
+                    p.destroyForcibly();
+                }
+            } finally {
+                if (killer != null) killer.cancel(false);
+            }
             return 5.0;
         }
 
         private void extractPeaksAsync() {
-            new Thread(() -> {
+            Thread t = new Thread(() -> {
                 double dur = probeDuration(file);
                 float[] peaks = extractPeaks(file);
                 synchronized (MediaItem.this) {
@@ -160,10 +201,14 @@ public class MainWorkhorse {
                     }
                     onLoadCallbacks.clear();
                 }
-            }).start();
+            }, "mediatar-media-probe");
+            t.setDaemon(true);
+            t.start();
         }
 
         private float[] extractPeaks(File mediaFile) {
+            Process p = null;
+            ScheduledFuture<?> killer = null;
             try {
                 ProcessBuilder pb = new ProcessBuilder(
                     "ffmpeg", "-y", "-i", mediaFile.getAbsolutePath(),
@@ -171,16 +216,28 @@ public class MainWorkhorse {
                 );
                 pb.redirectError(ProcessBuilder.Redirect.DISCARD);
                 
-                Process p = pb.start();
-                java.io.InputStream is = p.getInputStream();
-                
+                p = pb.start();
+                final Process proc = p;
+                killer = PROBE_WATCHDOG.schedule(proc::destroyForcibly, 30, TimeUnit.SECONDS);
                 java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
-                byte[] buffer = new byte[4096];
-                int bytesRead;
-                while ((bytesRead = is.read(buffer)) != -1) {
-                    baos.write(buffer, 0, bytesRead);
+                try (java.io.InputStream is = p.getInputStream()) {
+                    byte[] buffer = new byte[4096];
+                    int bytesRead;
+                    int totalRead = 0;
+                    while ((bytesRead = is.read(buffer)) != -1) {
+                        int remaining = MAX_PEAK_BYTES - totalRead;
+                        if (remaining <= 0) {
+                            p.destroyForcibly();
+                            break;
+                        }
+                        int toWrite = Math.min(bytesRead, remaining);
+                        baos.write(buffer, 0, toWrite);
+                        totalRead += toWrite;
+                    }
                 }
-                p.waitFor();
+                if (!p.waitFor(30, TimeUnit.SECONDS)) {
+                    p.destroyForcibly();
+                }
                 
                 byte[] rawBytes = baos.toByteArray();
                 if (rawBytes.length == 0) return null;
@@ -192,8 +249,13 @@ public class MainWorkhorse {
                 }
                 return peaks;
             } catch (Exception e) {
+                if (p != null && p.isAlive()) {
+                    p.destroyForcibly();
+                }
                 e.printStackTrace();
                 return null;
+            } finally {
+                if (killer != null) killer.cancel(false);
             }
         }
     }
@@ -216,6 +278,7 @@ public class MainWorkhorse {
         private double scale = 1.0;
         private double posX = 0.0;
         private double posY = 0.0;
+        private boolean durationCustomized = false;
 
         public TimelineClip(MediaItem item, double start, double dur, int track) {
             this.mediaItem = item;
@@ -274,6 +337,27 @@ public class MainWorkhorse {
         public void setTextColor(String c) { this.textColor = c; }
         public int getFontSize() { return fontSize; }
         public void setFontSize(int s) { this.fontSize = s; }
+        public boolean isDurationCustomized() { return durationCustomized; }
+        public void setDurationCustomized(boolean durationCustomized) { this.durationCustomized = durationCustomized; }
+
+        /** Returns a deep copy of this clip's mutable properties for Undo/Redo snapshots. */
+        public TimelineClip copy() {
+            TimelineClip clone = (mediaItem == null)
+                    ? new TimelineClip(textContent, startSeconds, durationSeconds, trackIndex)
+                    : new TimelineClip(mediaItem, startSeconds, durationSeconds, trackIndex, mediaStartOffset);
+            clone.playbackSpeed = this.playbackSpeed;
+            clone.opacity = this.opacity;
+            clone.aliasName = this.aliasName;
+            clone.isMuted = this.isMuted;
+            clone.textContent = this.textContent;
+            clone.textColor = this.textColor;
+            clone.fontSize = this.fontSize;
+            clone.scale = this.scale;
+            clone.posX = this.posX;
+            clone.posY = this.posY;
+            clone.durationCustomized = this.durationCustomized;
+            return clone;
+        }
     }
 
     public static class TimelineTrack {
@@ -307,9 +391,12 @@ public class MainWorkhorse {
         setupToolGroup();
         setupTooltips();
         setupZoomAndSnapping();
+        checkMediaToolsAsync();
         
-        try {
-            audioThumbnailView.setImage(new javafx.scene.image.Image(getClass().getResourceAsStream("audio_thumbnail.png")));
+        try (java.io.InputStream is = getClass().getResourceAsStream("audio_thumbnail.png")) {
+            if (is != null) {
+                audioThumbnailView.setImage(new javafx.scene.image.Image(is));
+            }
         } catch (Exception e) {
             e.printStackTrace();
         }
@@ -352,6 +439,7 @@ public class MainWorkhorse {
         
         timelinePane.setOnClipSelected(this::updateInspector);
         timelinePane.setOnPlayPauseRequested(this::togglePlayPause);
+        timelinePane.setOnBeforeMutation(this::recordUndoSnapshot);
         
         timelinePane.setOnPlayheadScrubbed(time -> {
             globalPlayheadTime = time;
@@ -470,8 +558,8 @@ public class MainWorkhorse {
         });
         textColorPicker.valueProperty().addListener((obs, oldV, newV) -> {
             TimelineClip clip = timelinePane.getSelectedClip();
-            if (clip != null && tracks.get(clip.getTrackIndex()).getType() == TrackType.TEXT) {
-                clip.setTextColor("#" + newV.toString().substring(2, 8));
+            if (clip != null && newV != null && tracks.get(clip.getTrackIndex()).getType() == TrackType.TEXT) {
+                clip.setTextColor(formatHexColor(newV));
                 timelinePane.redraw();
             }
         });
@@ -553,6 +641,11 @@ public class MainWorkhorse {
         });
         
         rootPane.setOnKeyPressed(e -> {
+            // Why: Never hijack typing/Backspace/Space while a TextField or TextArea has focus.
+            if (e.getTarget() instanceof TextInputControl
+                    || (rootPane.getScene() != null && rootPane.getScene().getFocusOwner() instanceof TextInputControl)) {
+                return;
+            }
             if (e.getCode() == KeyCode.V) btnSelectTool.fire();
             if (e.getCode() == KeyCode.C) btnBladeTool.fire();
             if (e.getCode() == KeyCode.SPACE) togglePlayPause();
@@ -561,7 +654,16 @@ public class MainWorkhorse {
     }
 
     private void setupMediaListView() {
-        mediaListView.setItems(mediaItems);
+        filteredMediaItems = new FilteredList<>(mediaItems, item -> true);
+        mediaListView.setItems(filteredMediaItems);
+        if (searchField != null) {
+            searchField.textProperty().addListener((obs, oldVal, newVal) -> {
+                String query = newVal == null ? "" : newVal.trim().toLowerCase(java.util.Locale.ROOT);
+                filteredMediaItems.setPredicate(item ->
+                    query.isEmpty() || item.getFileName().toLowerCase(java.util.Locale.ROOT).contains(query)
+                );
+            });
+        }
         mediaListView.setCellFactory(lv -> {
             ListCell<MediaItem> cell = new ListCell<>() {
                 @Override protected void updateItem(MediaItem item, boolean empty) {
@@ -615,7 +717,7 @@ public class MainWorkhorse {
             if (selected != null) mediaItems.remove(selected);
         });
         
-        String fmName = detectFileManager();
+        String fmName = PlatformUtils.detectFileManager();
         MenuItem showInFM = new MenuItem("Show in " + fmName);
 
         showInFM.setOnAction(e -> {
@@ -705,7 +807,7 @@ public class MainWorkhorse {
                 videoPropertiesBox.setManaged(false);
                 
                 txtTextContent.setText(clip.getTextContent());
-                textColorPicker.setValue(javafx.scene.paint.Color.web(clip.getTextColor()));
+                textColorPicker.setValue(parseColorSafe(clip.getTextColor()));
                 fontSizeSlider.setValue(clip.getFontSize());
                 if (textOpacitySlider != null) {
                     textOpacitySlider.setDisable(false);
@@ -752,6 +854,7 @@ public class MainWorkhorse {
     private void resetClipProperties() {
         TimelineClip clip = timelinePane.getSelectedClip();
         if (clip == null) return;
+        recordUndoSnapshot();
         clip.setAliasName(null);
         clip.setPlaybackSpeed(1.0);
         clip.setOpacity(1.0);
@@ -872,68 +975,39 @@ public class MainWorkhorse {
                 } else if (nameLower.endsWith(".aac")) {
                     File m4aFile = new File(file.getParentFile(), file.getName().substring(0, file.getName().lastIndexOf('.')) + ".m4a");
                     if (!m4aFile.exists()) {
-                        try {
-                            ProcessBuilder pb = new ProcessBuilder("ffmpeg", "-y", "-i", file.getAbsolutePath(), "-c:a", "copy", m4aFile.getAbsolutePath());
-                            Process p = pb.start();
-                            p.waitFor();
-                        } catch (Exception e) {
-                            e.printStackTrace();
-                        }
-                    }
-                    if (m4aFile.exists()) {
-                        mediaItems.add(new MediaItem(m4aFile));
+                        runAsyncImportTranscode(
+                            file,
+                            m4aFile,
+                            "Remuxing " + file.getName() + " to M4A for JavaFX compatibility.",
+                            new String[]{"ffmpeg", "-hide_banner", "-y", "-i", file.getAbsolutePath(), "-c:a", "copy", m4aFile.getAbsolutePath()},
+                            true
+                        );
                     } else {
-                        mediaItems.add(new MediaItem(file));
+                        mediaItems.add(new MediaItem(m4aFile));
                     }
                 } else if (isVideoFile(nameLower)) {
                     File mp4File = new File(file.getParentFile(), file.getName().substring(0, file.getName().lastIndexOf('.')) + ".mp4");
                     if (!mp4File.exists()) {
-                        Alert alert = new Alert(Alert.AlertType.INFORMATION, "Converting " + file.getName() + " to MP4 for JavaFX compatibility. This might take a moment depending on the video length.", javafx.scene.control.ButtonType.OK);
-                        ThemeManager.applyTheme(alert);
-                        alert.show();
-                        new Thread(() -> {
-                            try {
-                                ProcessBuilder pb = new ProcessBuilder("ffmpeg", "-y", "-i", file.getAbsolutePath(), "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-c:a", "aac", mp4File.getAbsolutePath());
-                                Process p = pb.start();
-                                p.waitFor();
-                                Platform.runLater(() -> {
-                                    alert.close();
-                                    if (mp4File.exists()) {
-                                        mediaItems.add(new MediaItem(mp4File));
-                                    } else {
-                                        showAlert("Conversion Failed", "Could not convert " + file.getName());
-                                    }
-                                });
-                            } catch (Exception e) {
-                                e.printStackTrace();
-                            }
-                        }).start();
+                        runAsyncImportTranscode(
+                            file,
+                            mp4File,
+                            "Converting " + file.getName() + " to MP4 for JavaFX compatibility. This might take a moment depending on the video length.",
+                            new String[]{"ffmpeg", "-hide_banner", "-y", "-i", file.getAbsolutePath(), "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-c:a", "aac", mp4File.getAbsolutePath()},
+                            false
+                        );
                     } else {
                         mediaItems.add(new MediaItem(mp4File));
                     }
                 } else if (isAudioFile(nameLower)) {
                     File mp3File = new File(file.getParentFile(), file.getName().substring(0, file.getName().lastIndexOf('.')) + ".mp3");
                     if (!mp3File.exists()) {
-                        Alert alert = new Alert(Alert.AlertType.INFORMATION, "Converting " + file.getName() + " to MP3 for JavaFX compatibility.", javafx.scene.control.ButtonType.OK);
-                        ThemeManager.applyTheme(alert);
-                        alert.show();
-                        new Thread(() -> {
-                            try {
-                                ProcessBuilder pb = new ProcessBuilder("ffmpeg", "-y", "-i", file.getAbsolutePath(), "-c:a", "libmp3lame", "-q:a", "2", mp3File.getAbsolutePath());
-                                Process p = pb.start();
-                                p.waitFor();
-                                Platform.runLater(() -> {
-                                    alert.close();
-                                    if (mp3File.exists()) {
-                                        mediaItems.add(new MediaItem(mp3File));
-                                    } else {
-                                        showAlert("Conversion Failed", "Could not convert " + file.getName());
-                                    }
-                                });
-                            } catch (Exception e) {
-                                e.printStackTrace();
-                            }
-                        }).start();
+                        runAsyncImportTranscode(
+                            file,
+                            mp3File,
+                            "Converting " + file.getName() + " to MP3 for JavaFX compatibility.",
+                            new String[]{"ffmpeg", "-hide_banner", "-y", "-i", file.getAbsolutePath(), "-c:a", "libmp3lame", "-q:a", "2", mp3File.getAbsolutePath()},
+                            false
+                        );
                     } else {
                         mediaItems.add(new MediaItem(mp3File));
                     }
@@ -942,6 +1016,72 @@ public class MainWorkhorse {
                 }
             }
         }
+    }
+
+    private void checkMediaToolsAsync() {
+        Thread t = new Thread(() -> {
+            String missing = PlatformUtils.getMissingMediaToolsMessage();
+            if (missing != null) {
+                Platform.runLater(() -> {
+                    Alert warn = new Alert(Alert.AlertType.WARNING, missing, ButtonType.OK);
+                    warn.setTitle("Missing Native Dependency");
+                    warn.setHeaderText("FFmpeg / FFprobe Not Found");
+                    ThemeManager.applyTheme(warn);
+                    warn.show();
+                });
+            }
+        }, "mediatar-dep-check");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /**
+     * Runs an FFmpeg import transcode on a background daemon thread with stdout/stderr
+     * discarded to prevent OS pipe-buffer deadlocks, always closing the progress dialog.
+     */
+    private void runAsyncImportTranscode(File sourceFile, File targetFile, String progressMessage, String[] command, boolean fallbackToSource) {
+        String missingTools = PlatformUtils.getMissingMediaToolsMessage();
+        if (missingTools != null) {
+            if (fallbackToSource) {
+                mediaItems.add(new MediaItem(sourceFile));
+            } else {
+                showAlert("FFmpeg Not Installed", missingTools);
+            }
+            return;
+        }
+        Alert alert = new Alert(Alert.AlertType.INFORMATION, progressMessage, javafx.scene.control.ButtonType.OK);
+        ThemeManager.applyTheme(alert);
+        alert.show();
+        Thread worker = new Thread(() -> {
+            boolean success = false;
+            try {
+                ProcessBuilder pb = new ProcessBuilder(command);
+                pb.redirectErrorStream(true);
+                pb.redirectOutput(ProcessBuilder.Redirect.DISCARD);
+                Process p = pb.start();
+                int exitCode = p.waitFor();
+                success = (exitCode == 0 && targetFile.exists() && targetFile.length() > 0);
+            } catch (Exception e) {
+                e.printStackTrace();
+            } finally {
+                if (!success && targetFile.exists()) {
+                    targetFile.delete();
+                }
+                final boolean converted = success;
+                Platform.runLater(() -> {
+                    alert.close();
+                    if (converted) {
+                        mediaItems.add(new MediaItem(targetFile));
+                    } else if (fallbackToSource) {
+                        mediaItems.add(new MediaItem(sourceFile));
+                    } else {
+                        showAlert("Conversion Failed", "Could not convert " + sourceFile.getName());
+                    }
+                });
+            }
+        }, "mediatar-import-transcode");
+        worker.setDaemon(true);
+        worker.start();
     }
 
     private boolean isVideoFile(String filename) {
@@ -1011,21 +1151,33 @@ public class MainWorkhorse {
     @FXML
     private void handleAddTextAction() {
         if (!tracks.isEmpty() && tracks.get(0).getType() == TrackType.TEXT) {
+            recordUndoSnapshot();
             TimelineClip textClip = new TimelineClip("New Title", 0, 5.0, 0);
             tracks.get(0).getClips().add(textClip);
             timelinePane.redraw();
         }
     }
 
-    @FXML
-    private void stopTimeline() {
-        isPlayingTimeline = false;
-        globalPlayheadTime = 0.0;
-        activeTimelineClip = null;
-        activeTimelineClipV2 = null;
-        activeAudioClips.clear();
-        timelinePane.setPlayheadTime(0.0);
+    static javafx.scene.paint.Color parseColorSafe(String hex) {
+        if (hex == null || hex.trim().isEmpty()) {
+            return javafx.scene.paint.Color.WHITE;
+        }
+        try {
+            return javafx.scene.paint.Color.web(hex.trim());
+        } catch (IllegalArgumentException e) {
+            return javafx.scene.paint.Color.WHITE;
+        }
+    }
 
+    static String formatHexColor(javafx.scene.paint.Color color) {
+        if (color == null) return "#ffffff";
+        int r = (int) Math.round(color.getRed() * 255.0);
+        int g = (int) Math.round(color.getGreen() * 255.0);
+        int b = (int) Math.round(color.getBlue() * 255.0);
+        return String.format("#%02x%02x%02x", r, g, b);
+    }
+
+    private void disposeAllPlayers() {
         if (currentMediaPlayer != null) {
             currentMediaPlayer.stop();
             currentMediaPlayer.dispose();
@@ -1043,6 +1195,18 @@ public class MainWorkhorse {
             }
         }
         audioPlayers.clear();
+        activeAudioClips.clear();
+        activeTimelineClip = null;
+        activeTimelineClipV2 = null;
+    }
+
+    @FXML
+    private void stopTimeline() {
+        isPlayingTimeline = false;
+        globalPlayheadTime = 0.0;
+        timelinePane.setPlayheadTime(0.0);
+
+        disposeAllPlayers();
 
         mediaView.setMediaPlayer(null);
         mediaView.setVisible(false);
@@ -1116,7 +1280,7 @@ public class MainWorkhorse {
             }
         } else if (activeTimelineClip != null && currentMediaPlayer != null) {
             double localTime = globalTime - activeTimelineClip.getStartSeconds();
-            double targetSeconds = Math.max(0, activeTimelineClip.getMediaStartOffset() + localTime);
+            double targetSeconds = Math.max(0, activeTimelineClip.getMediaStartOffset() + (localTime * activeTimelineClip.getPlaybackSpeed()));
             if (isPlayingTimeline) {
                 double totalSec = (currentMediaPlayer.getTotalDuration() != null) ? currentMediaPlayer.getTotalDuration().toSeconds() : -1;
                 if (totalSec > 0 && targetSeconds >= totalSec - 0.05) {
@@ -1167,7 +1331,7 @@ public class MainWorkhorse {
             }
         } else if (activeTimelineClipV2 != null && currentPlayerV2 != null) {
             double localTime = globalTime - activeTimelineClipV2.getStartSeconds();
-            double targetSeconds = Math.max(0, activeTimelineClipV2.getMediaStartOffset() + localTime);
+            double targetSeconds = Math.max(0, activeTimelineClipV2.getMediaStartOffset() + (localTime * activeTimelineClipV2.getPlaybackSpeed()));
             if (isPlayingTimeline) {
                 double totalSec = (currentPlayerV2.getTotalDuration() != null) ? currentPlayerV2.getTotalDuration().toSeconds() : -1;
                 if (totalSec > 0 && targetSeconds >= totalSec - 0.05) {
@@ -1225,7 +1389,7 @@ public class MainWorkhorse {
                 MediaPlayer p = audioPlayers.get(trackIdx);
                 if (p != null) {
                     double localTime = globalTime - currentlyActive.getStartSeconds();
-                    double targetSeconds = Math.max(0, currentlyActive.getMediaStartOffset() + localTime);
+                    double targetSeconds = Math.max(0, currentlyActive.getMediaStartOffset() + (localTime * currentlyActive.getPlaybackSpeed()));
                     if (isPlayingTimeline) {
                         double totalSec = (p.getTotalDuration() != null) ? p.getTotalDuration().toSeconds() : -1;
                         if (totalSec > 0 && targetSeconds >= totalSec - 0.05) {
@@ -1267,7 +1431,7 @@ public class MainWorkhorse {
         
         currentPlayerV2.setOnReady(() -> {
             double localTime = globalTime - clip.getStartSeconds();
-            currentPlayerV2.seek(javafx.util.Duration.seconds(clip.getMediaStartOffset() + localTime));
+            currentPlayerV2.seek(javafx.util.Duration.seconds(clip.getMediaStartOffset() + (localTime * clip.getPlaybackSpeed())));
             currentPlayerV2.setRate(clip.getPlaybackSpeed());
             mediaViewV2.setOpacity(clip.getOpacity());
             mediaViewV2.setScaleX(clip.getScale());
@@ -1307,7 +1471,7 @@ public class MainWorkhorse {
         
         currentMediaPlayer.setOnReady(() -> {
             double localTime = globalTime - clip.getStartSeconds();
-            currentMediaPlayer.seek(javafx.util.Duration.seconds(clip.getMediaStartOffset() + localTime));
+            currentMediaPlayer.seek(javafx.util.Duration.seconds(clip.getMediaStartOffset() + (localTime * clip.getPlaybackSpeed())));
             currentMediaPlayer.setRate(clip.getPlaybackSpeed());
             mediaView.setOpacity(clip.getOpacity());
             mediaView.setScaleX(clip.getScale());
@@ -1328,18 +1492,19 @@ public class MainWorkhorse {
         
         newPlayer.setOnReady(() -> {
             double localTime = globalTime - clip.getStartSeconds();
-            newPlayer.seek(javafx.util.Duration.seconds(clip.getMediaStartOffset() + localTime));
+            newPlayer.seek(javafx.util.Duration.seconds(clip.getMediaStartOffset() + (localTime * clip.getPlaybackSpeed())));
+            newPlayer.setRate(clip.getPlaybackSpeed());
             if (isPlayingTimeline) newPlayer.play();
         });
     }
 
     private void loadAndPlayMedia(MediaItem item) {
         isPlayingTimeline = false;
-        activeTimelineClip = null;
         try {
-            if (currentMediaPlayer != null) {
-                currentMediaPlayer.stop();
-                currentMediaPlayer.dispose();
+            disposeAllPlayers();
+            if (mediaViewV2 != null) {
+                mediaViewV2.setMediaPlayer(null);
+                mediaViewV2.setVisible(false);
             }
             Media media = new Media(item.getFile().toURI().toString());
             currentMediaPlayer = new MediaPlayer(media);
@@ -1384,11 +1549,11 @@ public class MainWorkhorse {
     
     private void loadMediaWithoutPlaying(MediaItem item) {
         isPlayingTimeline = false;
-        activeTimelineClip = null;
         try {
-            if (currentMediaPlayer != null) {
-                currentMediaPlayer.stop();
-                currentMediaPlayer.dispose();
+            disposeAllPlayers();
+            if (mediaViewV2 != null) {
+                mediaViewV2.setMediaPlayer(null);
+                mediaViewV2.setVisible(false);
             }
             Media media = new Media(item.getFile().toURI().toString());
             currentMediaPlayer = new MediaPlayer(media);
@@ -1443,7 +1608,7 @@ public class MainWorkhorse {
         if (btnMagnet != null) {
             btnMagnet.selectedProperty().addListener((obs, oldVal, newVal) -> {
                 timelinePane.setSnappingEnabled(newVal);
-                btnMagnet.setText(newVal ? "Snap" : "Snap");
+                btnMagnet.setText(newVal ? "Snap: On" : "Snap: Off");
             });
         }
         if (btnLoop != null) {
@@ -1558,6 +1723,10 @@ public class MainWorkhorse {
 
     @FXML
     private void handleSaveAction() {
+        saveProjectWithDialog();
+    }
+
+    private boolean saveProjectWithDialog() {
         FileChooser fc = new FileChooser();
         fc.setTitle("Save Mediatar Project");
         File projDir = WorkspaceStorage.getProjectsDirectory();
@@ -1576,12 +1745,15 @@ public class MainWorkhorse {
             }
             try {
                 ProjectSerializer.saveProject(file, mediaItems, tracks);
+                hasUnsavedChanges = false;
                 showAlert("Success", "Project saved successfully to:\n" + file.getAbsolutePath());
+                return true;
             } catch (Exception e) {
                 e.printStackTrace();
                 showAlert("Save Error", "Failed to save project:\n" + e.getMessage());
             }
         }
+        return false;
     }
 
     @FXML
@@ -1595,6 +1767,7 @@ public class MainWorkhorse {
         confirm.showAndWait();
         if (confirm.getResult() != ButtonType.YES) return;
 
+        recordUndoSnapshot();
         stopTimeline();
         for (TimelineTrack track : tracks) {
             track.getClips().clear();
@@ -1695,6 +1868,9 @@ public class MainWorkhorse {
                 }
 
                 // Reset and refresh workspace state
+                undoStack.clear();
+                redoStack.clear();
+                hasUnsavedChanges = false;
                 updateInspector(null);
                 timelinePane.redraw();
 
@@ -1719,7 +1895,105 @@ public class MainWorkhorse {
         }
     }
 
-    @FXML private void handleExit() { Platform.exit(); System.exit(0); }
+    private List<List<TimelineClip>> captureTimelineSnapshot() {
+        List<List<TimelineClip>> snapshot = new ArrayList<>(tracks.size());
+        for (TimelineTrack track : tracks) {
+            List<TimelineClip> clipCopies = new ArrayList<>(track.getClips().size());
+            for (TimelineClip clip : track.getClips()) {
+                clipCopies.add(clip.copy());
+            }
+            snapshot.add(clipCopies);
+        }
+        return snapshot;
+    }
+
+    private void restoreTimelineSnapshot(List<List<TimelineClip>> snapshot) {
+        if (snapshot == null || snapshot.size() != tracks.size()) return;
+        for (int i = 0; i < tracks.size(); i++) {
+            List<TimelineClip> target = tracks.get(i).getClips();
+            target.clear();
+            for (TimelineClip c : snapshot.get(i)) {
+                target.add(c.copy());
+            }
+        }
+        if (timelinePane != null) {
+            timelinePane.clearSelection();
+            timelinePane.redraw();
+        }
+        updateInspector(null);
+        evaluateTimelinePlayback(globalPlayheadTime);
+    }
+
+    /** Records the current timeline state before a mutation for Undo/Redo and marks workspace dirty. */
+    void recordUndoSnapshot() {
+        if (tracks.isEmpty()) return;
+        undoStack.push(captureTimelineSnapshot());
+        while (undoStack.size() > MAX_UNDO_HISTORY) {
+            undoStack.removeLast();
+        }
+        redoStack.clear();
+        hasUnsavedChanges = true;
+    }
+
+    @FXML
+    private void handleUndo() {
+        if (undoStack.isEmpty()) return;
+        redoStack.push(captureTimelineSnapshot());
+        restoreTimelineSnapshot(undoStack.pop());
+        hasUnsavedChanges = true;
+    }
+
+    @FXML
+    private void handleRedo() {
+        if (redoStack.isEmpty()) return;
+        undoStack.push(captureTimelineSnapshot());
+        restoreTimelineSnapshot(redoStack.pop());
+        hasUnsavedChanges = true;
+    }
+
+    /**
+     * Prompts the user to save or discard unsaved changes before exiting.
+     * Returns {@code true} if it is safe to close, {@code false} to abort exit.
+     */
+    public boolean confirmExitIfUnsaved() {
+        if (!hasUnsavedChanges) {
+            return true;
+        }
+        ButtonType btnSave = new ButtonType("Save");
+        ButtonType btnDiscard = new ButtonType("Discard");
+        ButtonType btnCancel = ButtonType.CANCEL;
+        Alert alert = new Alert(
+            Alert.AlertType.CONFIRMATION,
+            "You have unsaved timeline changes.\nWould you like to save your project before exiting?",
+            btnSave, btnDiscard, btnCancel
+        );
+        alert.setTitle("Unsaved Changes");
+        alert.setHeaderText(null);
+        ThemeManager.applyTheme(alert);
+        alert.showAndWait();
+        ButtonType res = alert.getResult();
+        if (res == btnSave) {
+            return saveProjectWithDialog();
+        }
+        return res == btnDiscard;
+    }
+
+    /** Stops the playback timer and disposes all active media players cleanly. */
+    public void shutdownResources() {
+        if (timelineTimer != null) {
+            timelineTimer.stop();
+        }
+        disposeAllPlayers();
+    }
+
+    @FXML private void handleExit() {
+        if (!confirmExitIfUnsaved()) {
+            return;
+        }
+        shutdownResources();
+        Platform.exit();
+        System.exit(0);
+    }
     
     @FXML private void applySolarizedTheme() { ThemeManager.setTheme(ThemeManager.Theme.SOLARIZED); }
     @FXML private void applyDarkTheme() { ThemeManager.setTheme(ThemeManager.Theme.DARK); }
@@ -1734,29 +2008,10 @@ public class MainWorkhorse {
         alert.showAndWait();
     }
 
-    private String detectFileManager() {
-        String[] managers = {"nautilus", "nemo", "dolphin", "krusader", "thunar", "pcmanfm", "xdg-open"};
-        for (String fm : managers) {
-            try {
-                Process p = Runtime.getRuntime().exec(new String[]{"which", fm});
-                if (p.waitFor() == 0) {
-                    return fm;
-                }
-            } catch (Exception e) {
-            }
-        }
-        return "xdg-open";
-    }
-
     private void openInFileManager(java.io.File file) {
         if (file == null || !file.exists()) return;
-        String fm = detectFileManager();
         try {
-            if (fm.equals("nautilus") || fm.equals("nemo") || fm.equals("dolphin")) {
-                Runtime.getRuntime().exec(new String[]{fm, "--select", file.getAbsolutePath()});
-            } else {
-                Runtime.getRuntime().exec(new String[]{fm, file.getParent()});
-            }
+            PlatformUtils.openInFileManager(file);
         } catch (Exception e) {
             showAlert("Error", "Could not open file manager: " + e.getMessage());
         }
@@ -1778,11 +2033,10 @@ public class MainWorkhorse {
         VBox header = new VBox(6);
         header.setAlignment(javafx.geometry.Pos.CENTER);
 
-        try {
-            java.io.InputStream is = getClass().getResourceAsStream("/com/nicch/mediatar/icon_64.png");
-            if (is == null) {
-                is = getClass().getResourceAsStream("/com/nicch/mediatar/icon.png");
-            }
+        String iconRes = getClass().getResource("/com/nicch/mediatar/icon_64.png") != null
+                ? "/com/nicch/mediatar/icon_64.png"
+                : "/com/nicch/mediatar/icon.png";
+        try (java.io.InputStream is = getClass().getResourceAsStream(iconRes)) {
             if (is != null) {
                 javafx.scene.image.ImageView logoView = new javafx.scene.image.ImageView(new javafx.scene.image.Image(is));
                 logoView.setFitWidth(64);
@@ -1797,7 +2051,8 @@ public class MainWorkhorse {
         titleLabel.setFont(javafx.scene.text.Font.font("System", javafx.scene.text.FontWeight.BOLD, 26));
         titleLabel.setStyle("-fx-text-fill: #586e75;");
         
-        Label versionLabel = new Label("Version 2.4.0 (Stable)");
+        String pkgVersion = MainWorkhorse.class.getPackage().getImplementationVersion();
+        Label versionLabel = new Label("Version " + (pkgVersion != null ? pkgVersion : "1.0-SNAPSHOT"));
         versionLabel.setFont(javafx.scene.text.Font.font("System", 13));
         versionLabel.setStyle("-fx-text-fill: #657b83;");
         
@@ -1835,9 +2090,9 @@ public class MainWorkhorse {
         depTitle.setStyle("-fx-text-fill: #859900;");
         depBox.getChildren().add(depTitle);
         
-        boolean hasFFmpeg = isCommandAvailable("ffmpeg");
-        boolean hasFFprobe = isCommandAvailable("ffprobe");
-        String fileManager = detectFileManager();
+        boolean hasFFmpeg = PlatformUtils.isCommandAvailable("ffmpeg");
+        boolean hasFFprobe = PlatformUtils.isCommandAvailable("ffprobe");
+        String fileManager = PlatformUtils.detectFileManager();
         boolean hasFileManager = fileManager != null && !fileManager.isEmpty();
         
         Label ffmpegLabel = new Label((hasFFmpeg ? "✔" : "❌") + " FFmpeg : Transcodes media, generates waveforms, and renders final video exports.");
@@ -1877,14 +2132,5 @@ public class MainWorkhorse {
         stage.setScene(scene);
         stage.setResizable(false);
         stage.showAndWait();
-    }
-
-    private boolean isCommandAvailable(String cmd) {
-        try {
-            Process p = Runtime.getRuntime().exec(new String[]{"which", cmd});
-            return p.waitFor() == 0;
-        } catch (Exception e) {
-            return false;
-        }
     }
 }

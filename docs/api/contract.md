@@ -12,23 +12,28 @@ The `ExportConfig` object encapsulates all rendering parameters passed from the 
 
 | Field | Type | Required | Constraints / Valid Values | Description |
 |---|---|---|---|---|
-| `destinationFile` | `java.io.File` | Yes | Non-null, writable target directory | Final rendered output file path. |
-| `resolution` | `String` | Yes | `"1920x1080"`, `"1280x720"`, etc. | Output dimensions in `WIDTHxHEIGHT` format. |
-| `fps` | `int` | Yes | `[24, 120]` | Framerate per second. |
-| `videoBitrate` | `String` | Yes | `"500k"` to `"50000k"` | Target video bitrate passed to FFmpeg `-b:v`. |
-| `videoCodec` | `String` | Yes | `"libx264"`, `"libx265"`, `"vp9"`, `"copy"` | Video encoder passed to `-c:v`. |
-| `audioCodec` | `String` | Yes | `"aac"`, `"mp3"`, `"flac"`, `"copy"` | Audio encoder passed to `-c:a`. |
-| `audioBitrate` | `String` | Yes | `"64k"` to `"320k"` | Target audio bitrate passed to `-b:a`. |
-| `format` | `String` | Yes | `".mp4"`, `".mkv"`, `".webm"`, `".mp3"`, etc. | Output container file extension. |
-| `callback` | `LogCallback` | Yes | Instance of `ExportConfig.LogCallback` | Interface receiving progress logs and completion state. |
+| `destinationFile` | `java.io.File` | Yes | Non-null, strictly inside selected directory | Final rendered output file path. |
+| `resolution` | `String` | Video only | Matches `^\d{2,5}x\d{2,5}$` (e.g. `"1920x1080"`) | Output dimensions in `WIDTHxHEIGHT` format. |
+| `framerate` | `int` | Video only | `[1, 240]` (UI presets `[24, 120]`) | Framerate per second. |
+| `videoBitrate` | `String` | Video only | Matches `^\d+[kKmM]?$` (e.g. `"5000k"`) | Target video bitrate passed to FFmpeg `-b:v`. |
+| `videoCodec` | `String` | Video only | `"libx264"`, `"libx265"`, `"vp9"`, `"mpeg4"` | Video encoder passed to `-c:v`. |
+| `audioCodec` | `String` | Yes | `"aac"`, `"mp3"`, `"flac"`, `"libvorbis"`, `"libopus"`, `"pcm_s16le"`, `"copy"` | Audio encoder passed to `-c:a`. |
+| `audioBitrate` | `String` | Yes | Matches `^\d+[kKmM]?$` (e.g. `"192k"`) | Target audio bitrate passed to `-b:a`. |
+| `format` | `String` | Yes | `".mp4"`, `".mkv"`, `".webm"`, `".avi"`, `".mov"`, `".3gp"`, `".mp3"`, `".aac"`, `".m4a"`, `".flac"`, `".ogg"` | Output container file extension. |
+| `callback` | `LogCallback` | No | Optional `ExportConfig.LogCallback` | Interface receiving live FFmpeg logs and completion state. |
 
-### Callback Interface Definition
+### Callback & Handle Definitions
 
 ```java
 public interface LogCallback {
     void onLog(String message);
-    void onProgress(double progress);
     void onComplete(boolean success, File outputFile);
+}
+
+// Returned by Exporter.exportTimeline(tracks, config)
+public static class ExportHandle {
+    public void cancel();
+    public boolean isCancelled();
 }
 ```
 
@@ -46,14 +51,15 @@ The `TimelineClip` inner class in `MainWorkhorse.java` defines the state of a si
 | `mediaStartOffset`| `double` | `0.0` | In-point offset into source media file. |
 | `playbackSpeed` | `double` | `1.0` | Playback speed multiplier (`[0.25, 4.0]`). |
 | `opacity` | `double` | `1.0` | Visual transparency (`[0.0, 1.0]`). |
-| `scale` | `double` | `1.0` | PiP scaling factor for track `V2` (`[0.1, 2.0]`). |
-| `posX` | `double` | `0.0` | X-axis coordinate offset in pixels. |
-| `posY` | `double` | `0.0` | Y-axis coordinate offset in pixels. |
+| `scale` | `double` | `1.0` | PiP scaling factor for track `V2` (`[0.1, 3.0]`). |
+| `posX` | `double` | `0.0` | X-axis coordinate offset (`[-640, 640]`, normalized to canvas width on export). |
+| `posY` | `double` | `0.0` | Y-axis coordinate offset (`[-360, 360]`, normalized to canvas height on export). |
 | `isMuted` | `boolean` | `false` | Audio mute toggle flag. |
 | `aliasName` | `String` | `null` | Optional user-defined display name override. |
-| `textContent` | `String` | `""` | Overlay text string (track `T1` only). |
-| `textColor` | `String` | `"#ffffff"` | Hex color string for overlay text. |
-| `fontSize` | `double` | `32.0` | Font size in points for text overlay. |
+| `textContent` | `String` | `"New Title"` | Overlay text string (track `T1` only). |
+| `textColor` | `String` | `"#ffffff"` | Hex color string for overlay text (validated against `^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$`). |
+| `fontSize` | `int` | `48` | Font size in points for text overlay. |
+| `durationCustomized` | `boolean` | `false` | Prevents async `ffprobe` completion from overwriting user trims/splits. |
 
 ---
 
@@ -81,7 +87,7 @@ When decrypted, the `.mediatar` XML document adheres to the following element hi
                     ├── <aliasName> [string] </aliasName> (0..1)
                     ├── <textContent> [string] </textContent> (TEXT only)
                     ├── <textColor> [string: hex] </textColor> (TEXT only)
-                    └── <fontSize> [double] </fontSize> (TEXT only)
+                    └── <fontSize> [int] </fontSize> (TEXT only)
 ```
 
 ---

@@ -31,9 +31,29 @@ if [ -f "${RESOURCES_DIR}/icon.svg" ]; then
     cp "${RESOURCES_DIR}/icon.svg" "${SVG_DIR}/mediatar.svg"
 fi
 
-# Detect java binary
-JAVA_BIN="$(which java || echo "/usr/bin/java")"
+# Detect java binary and resolve runnable launcher (prefer single-file portable binary, then jpackage/jlink)
+JAVA_BIN="$(command -v java || echo "/usr/bin/java")"
+ARCH="$(uname -m)"
+PORTABLE_BIN="${PROJECT_ROOT}/dist/Mediatar-1.0.0-linux-${ARCH}.run"
+APP_IMAGE_BIN="${PROJECT_ROOT}/dist/Mediatar/bin/Mediatar"
+JLINK_BIN="${PROJECT_ROOT}/target/mediatar/bin/mediatar"
 JAR_PATH="${PROJECT_ROOT}/target/Mediatar-1.0-SNAPSHOT.jar"
+OPENJFX_LIB="/usr/share/openjfx/lib"
+
+if [ -x "${PORTABLE_BIN}" ]; then
+    EXEC_CMD="\"${PORTABLE_BIN}\""
+elif [ -x "${APP_IMAGE_BIN}" ]; then
+    EXEC_CMD="\"${APP_IMAGE_BIN}\""
+elif [ -x "${JLINK_BIN}" ]; then
+    EXEC_CMD="\"${JLINK_BIN}\""
+elif [ -f "${JAR_PATH}" ] && [ -d "${OPENJFX_LIB}" ]; then
+    EXEC_CMD="\"${JAVA_BIN}\" --module-path \"${OPENJFX_LIB}\" --add-modules javafx.controls,javafx.fxml,javafx.media -cp \"${JAR_PATH}\" com.nicch.mediatar.App"
+else
+    echo "❌ Error: No runnable Mediatar build artifact found." >&2
+    echo "   Build the single-file executable first with: ./scripts/build-binary.sh --portable" >&2
+    echo "   (Or build a jlink image with: mvn clean javafx:jlink)." >&2
+    exit 1
+fi
 
 echo "==> Generating Desktop Entry at ${DESKTOP_FILE}..."
 cat <<EOF > "${DESKTOP_FILE}"
@@ -43,7 +63,7 @@ Type=Application
 Name=MMediatar
 GenericName=Video Editor
 Comment=Lightweight JavaFX multi-track video and audio editor
-Exec=${JAVA_BIN} -jar ${JAR_PATH}
+Exec=${EXEC_CMD}
 Icon=mediatar
 Terminal=false
 Categories=AudioVideo;Video;AudioVideoEditing;

@@ -37,8 +37,10 @@ src/main/java/com/nicch/mediatar/
 ├── Exporter.java                # Multi-pass FFmpeg rendering pipeline
 ├── ExportConfig.java            # Export parameters and callback interface
 ├── ExportDialogController.java  # FXML controller for export configuration
-├── ProjectSerializer.java       # AES-128 encrypted XML persistence
-└── ThemeManager.java            # Centralized CSS theme management
+├── PlatformUtils.java           # Cached OS command & file manager integration
+├── ProjectSerializer.java       # AES-256-GCM encrypted XML persistence
+├── ThemeManager.java            # Centralized CSS theme management
+└── WorkspaceStorage.java        # Persistent user directories, theme & key storage
 ```
 
 ### 1. Dual-Stage Entry Point Pattern

@@ -26,35 +26,14 @@ tar -czvf "${BACKUP_DIR}/${PROJECT_NAME}_$(date +%Y%m%d_%H%M%S).tar.gz" \
 
 ---
 
-## 2. Offline Diagnostics: Decrypting `.mediatar` via OpenSSL
+## 2. Offline Diagnostics: Inspecting `.mediatar` Project Files
 
-If a `.mediatar` file becomes corrupted or fails to load in MMediatar, you can decrypt the underlying XML structure directly using the OpenSSL CLI.
+MMediatar saves `.mediatar` projects in a versioned `v2` authenticated format:
+`[4-byte magic "MDTR"][1-byte version 0x02][12-byte random GCM IV][AES-256-GCM ciphertext + 128-bit auth tag]`.
 
-The static 128-bit key string `"MediatarKeySec26"` corresponds to the hexadecimal string:
-`4d656469617461724b65795365633236`
-
-### Decrypting Ciphertext to Raw XML
-
-```bash
-openssl enc -d -aes-128-ecb \
-    -K 4d656469617461724b65795365633236 \
-    -in corrupted_project.mediatar \
-    -out recovered_project.xml
-```
-
-You can now inspect `recovered_project.xml` using any text editor or validate its syntax:
-```bash
-xmllint --format recovered_project.xml
-```
-
-### Re-Encrypting Repaired XML back to `.mediatar`
-
-```bash
-openssl enc -e -aes-128-ecb \
-    -K 4d656469617461724b65795365633236 \
-    -in recovered_project.xml \
-    -out repaired_project.mediatar
-```
+- **Key Storage:** The per-user 256-bit key is stored Base64-encoded in Java `Preferences` (`WorkspaceStorage.getOrCreateProjectKey()`, node `com.nicch.mediatar`, key `project_encryption_key`).
+- **Tamper Detection:** Any modification to the header, IV, or ciphertext fails GCM authentication (`AEADBadTagException`) on load.
+- **Recovery:** Use `ProjectSerializer.loadProject(File)` (or restore from a timestamped backup copy) rather than editing raw ciphertext with OpenSSL. Pre-`v2` legacy files remain readable by MMediatar and upgrade to `v2` automatically when re-saved.
 
 ---
 

@@ -25,7 +25,13 @@ public class MMediatar extends Application {
         applyAppIcons(stage);
 
         try {
-            Parent root = loadFXML("mainworkhorse");
+            String resourcePath = "/com/nicch/mediatar/mainworkhorse.fxml";
+            FXMLLoader fxmlLoader = new FXMLLoader(MMediatar.class.getResource(resourcePath));
+            Parent root = fxmlLoader.load();
+            if (root == null) {
+                throw new IOException("Critical Error: Resource stream resolved null root tree: " + resourcePath);
+            }
+            MainWorkhorse controller = fxmlLoader.getController();
             javafx.geometry.Rectangle2D bounds = javafx.stage.Screen.getPrimary().getVisualBounds();
             double initialWidth = Math.min(1440, Math.max(960, bounds.getWidth() - 40));
             double initialHeight = Math.min(900, Math.max(600, bounds.getHeight() - 60));
@@ -35,26 +41,19 @@ public class MMediatar extends Application {
             stage.setMinWidth(960);
             stage.setMinHeight(600);
             stage.setMaximized(true);
+            stage.setOnCloseRequest(event -> {
+                if (controller != null && !controller.confirmExitIfUnsaved()) {
+                    event.consume();
+                } else if (controller != null) {
+                    controller.shutdownResources();
+                }
+            });
             stage.show();
         } catch (IOException e) {
             e.printStackTrace();
             System.err.println("Workspace layout launch failed: " + e.getMessage());
             Platform.exit();
         }
-    }
-
-    static void setRoot(String fxml) throws IOException {
-        scene.setRoot(loadFXML(fxml));
-    }
-
-    private static Parent loadFXML(String fxml) throws IOException {
-        String resourcePath = "/com/nicch/mediatar/" + fxml + ".fxml";
-        FXMLLoader fxmlLoader = new FXMLLoader(MMediatar.class.getResource(resourcePath));
-        Parent root = fxmlLoader.load();
-        if (root == null) {
-            throw new IOException("Critical Error: Resource stream resolved null root tree: " + resourcePath);
-        }
-        return root;
     }
 
     /**

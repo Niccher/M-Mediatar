@@ -1,45 +1,137 @@
 package com.nicch.mediatar;
 
 import org.w3c.dom.*;
+import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.parsers.ParserConfigurationException;
 import javax.xml.transform.OutputKeys;
 import javax.xml.transform.Transformer;
+import javax.xml.transform.TransformerConfigurationException;
 import javax.xml.transform.TransformerFactory;
 import javax.xml.transform.dom.DOMSource;
 import javax.xml.transform.stream.StreamResult;
 import java.io.File;
+import java.io.IOException;
 import java.io.StringReader;
 import java.io.StringWriter;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import org.xml.sax.InputSource;
 
+/**
+ * Persists and restores {@code .mediatar} project files as XXE-hardened W3C DOM XML
+ * wrapped in authenticated AES-256-GCM encryption ({@code v2} format) with atomic writes
+ * and read-only backward compatibility for legacy {@code v1} AES-ECB files.
+ */
 public class ProjectSerializer {
 
-    // 128-bit static key for AES encryption
-    private static final byte[] KEY_BYTES = "MediatarKeySec26".getBytes(StandardCharsets.UTF_8);
+    // Versioned v2 binary header: 4-byte magic ("MDTR") + 1-byte version (0x02) + 12-byte GCM IV
+    private static final byte[] MAGIC_BYTES = "MDTR".getBytes(StandardCharsets.US_ASCII);
+    private static final byte FORMAT_VERSION_V2 = 0x02;
+    private static final int HEADER_LEN = MAGIC_BYTES.length + 1;
+    private static final int GCM_IV_LENGTH = 12;
+    private static final int GCM_TAG_BITS = 128;
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
-    private static byte[] encrypt(byte[] plaintext) throws Exception {
-        SecretKeySpec secretKey = new SecretKeySpec(KEY_BYTES, "AES");
-        Cipher cipher = Cipher.getInstance("AES/ECB/PKCS5Padding");
-        cipher.init(Cipher.ENCRYPT_MODE, secretKey);
-        return cipher.doFinal(plaintext);
+    // Legacy v1 key retained strictly for read-only migration of pre-v2 .mediatar files.
+    private static final byte[] LEGACY_V1_KEY_BYTES = "MediatarKeySec26".getBytes(StandardCharsets.UTF_8);
+
+    private static DocumentBuilderFactory createSecureDocumentBuilderFactory() throws ParserConfigurationException {
+        DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
+        dbf.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+        dbf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+        dbf.setFeature("http://xml.org/sax/features/external-general-entities", false);
+        dbf.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+        dbf.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
+        dbf.setXIncludeAware(false);
+        dbf.setExpandEntityReferences(false);
+        return dbf;
     }
 
-    private static byte[] decrypt(byte[] ciphertext) throws Exception {
-        SecretKeySpec secretKey = new SecretKeySpec(KEY_BYTES, "AES");
+    private static TransformerFactory createSecureTransformerFactory() throws TransformerConfigurationException {
+        TransformerFactory tf = TransformerFactory.newInstance();
+        tf.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+        tf.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+        tf.setAttribute(XMLConstants.ACCESS_EXTERNAL_STYLESHEET, "");
+        return tf;
+    }
+
+    private static byte[] encrypt(byte[] plaintext) throws Exception {
+        byte[] keyBytes = WorkspaceStorage.getOrCreateProjectKey();
+        byte[] iv = new byte[GCM_IV_LENGTH];
+        SECURE_RANDOM.nextBytes(iv);
+
+        byte[] header = new byte[HEADER_LEN];
+        System.arraycopy(MAGIC_BYTES, 0, header, 0, MAGIC_BYTES.length);
+        header[MAGIC_BYTES.length] = FORMAT_VERSION_V2;
+
+        SecretKeySpec secretKey = new SecretKeySpec(keyBytes, "AES");
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey, new GCMParameterSpec(GCM_TAG_BITS, iv));
+        // Authenticate the format header as AAD so version/magic tampering fails decryption.
+        cipher.updateAAD(header);
+        byte[] ciphertext = cipher.doFinal(plaintext);
+
+        ByteBuffer out = ByteBuffer.allocate(HEADER_LEN + GCM_IV_LENGTH + ciphertext.length);
+        out.put(header);
+        out.put(iv);
+        out.put(ciphertext);
+        return out.array();
+    }
+
+    private static byte[] decrypt(byte[] data) throws Exception {
+        if (isV2Format(data)) {
+            if (data.length < HEADER_LEN + GCM_IV_LENGTH + (GCM_TAG_BITS / 8)) {
+                throw new IOException("Corrupted v2 project file: truncated payload.");
+            }
+            byte[] header = Arrays.copyOfRange(data, 0, HEADER_LEN);
+            byte[] iv = Arrays.copyOfRange(data, HEADER_LEN, HEADER_LEN + GCM_IV_LENGTH);
+            byte[] ciphertext = Arrays.copyOfRange(data, HEADER_LEN + GCM_IV_LENGTH, data.length);
+
+            byte[] keyBytes = WorkspaceStorage.getOrCreateProjectKey();
+            SecretKeySpec secretKey = new SecretKeySpec(keyBytes, "AES");
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, secretKey, new GCMParameterSpec(GCM_TAG_BITS, iv));
+            cipher.updateAAD(header);
+            return cipher.doFinal(ciphertext);
+        }
+        return decryptLegacyV1(data);
+    }
+
+    private static boolean isV2Format(byte[] data) {
+        if (data == null || data.length < HEADER_LEN) {
+            return false;
+        }
+        for (int i = 0; i < MAGIC_BYTES.length; i++) {
+            if (data[i] != MAGIC_BYTES[i]) {
+                return false;
+            }
+        }
+        return data[MAGIC_BYTES.length] == FORMAT_VERSION_V2;
+    }
+
+    private static byte[] decryptLegacyV1(byte[] ciphertext) throws Exception {
+        System.err.println("[ProjectSerializer] Loading legacy v1 AES-ECB project; re-save to upgrade to AES-GCM.");
+        SecretKeySpec secretKey = new SecretKeySpec(LEGACY_V1_KEY_BYTES, "AES");
         Cipher cipher = Cipher.getInstance("AES/ECB/PKCS5Padding");
         cipher.init(Cipher.DECRYPT_MODE, secretKey);
         return cipher.doFinal(ciphertext);
     }
 
     public static void saveProject(File file, List<MainWorkhorse.MediaItem> mediaItems, List<MainWorkhorse.TimelineTrack> tracks) throws Exception {
-        DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
+        DocumentBuilderFactory dbf = createSecureDocumentBuilderFactory();
         DocumentBuilder db = dbf.newDocumentBuilder();
         Document doc = db.newDocument();
 
@@ -101,7 +193,7 @@ public class ProjectSerializer {
 
         // Serialize XML to String in-memory
         StringWriter writer = new StringWriter();
-        TransformerFactory tf = TransformerFactory.newInstance();
+        TransformerFactory tf = createSecureTransformerFactory();
         Transformer transformer = tf.newTransformer();
         transformer.setOutputProperty(OutputKeys.INDENT, "yes");
         transformer.setOutputProperty("{http://xml.apache.org/xslt}indent-amount", "4");
@@ -114,8 +206,22 @@ public class ProjectSerializer {
         // Encrypt the XML data
         byte[] encryptedBytes = encrypt(xmlString.getBytes(StandardCharsets.UTF_8));
 
-        // Write binary bytes directly to the file
-        Files.write(file.toPath(), encryptedBytes);
+        // Atomically write encrypted payload via sibling temp file to prevent truncation on crash
+        Path targetPath = file.toPath().toAbsolutePath();
+        Path parentDir = targetPath.getParent();
+        Path tmpFile = (parentDir != null)
+                ? Files.createTempFile(parentDir, ".mediatar-save-", ".tmp")
+                : Files.createTempFile(".mediatar-save-", ".tmp");
+        try {
+            Files.write(tmpFile, encryptedBytes);
+            try {
+                Files.move(tmpFile, targetPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tmpFile, targetPath, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(tmpFile);
+        }
     }
 
     private static void addChildElement(Document doc, Element parent, String name, String value) {
@@ -164,7 +270,7 @@ public class ProjectSerializer {
         // Parse XML string
         String xmlString = new String(decryptedBytes, StandardCharsets.UTF_8);
 
-        DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
+        DocumentBuilderFactory dbf = createSecureDocumentBuilderFactory();
         DocumentBuilder db = dbf.newDocumentBuilder();
         StringReader reader = new StringReader(xmlString);
         InputSource is = new InputSource(reader);

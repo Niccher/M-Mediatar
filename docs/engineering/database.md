@@ -16,7 +16,7 @@ flowchart LR
     subgraph Serializer [ProjectSerializer.java]
         DOM[W3C DOM DocumentBuilder\nConstructs XML Tree]
         Transform[TransformerFactory\nConverts DOM to UTF-8 String]
-        CipherEngine[javax.crypto.Cipher\nAES/ECB/PKCS5Padding]
+        CipherEngine[javax.crypto.Cipher\nAES/GCM/NoPadding v2]
     end
 
     subgraph Storage [Disk Storage]
@@ -66,25 +66,18 @@ The XML tree conforms to standard W3C DOM specifications:
 
 ## Encryption Implementation
 
-Encryption and decryption are handled by private methods in `ProjectSerializer`:
+Encryption and decryption are handled by private methods in `ProjectSerializer` using versioned `v2` authenticated `AES/GCM/NoPadding`:
 
 ```java
-private static final byte[] KEY_BYTES = "MediatarKeySec26".getBytes(StandardCharsets.UTF_8);
-
-private static byte[] encrypt(byte[] plaintext) throws Exception {
-    SecretKeySpec secretKey = new SecretKeySpec(KEY_BYTES, "AES");
-    Cipher cipher = Cipher.getInstance("AES/ECB/PKCS5Padding");
-    cipher.init(Cipher.ENCRYPT_MODE, secretKey);
-    return cipher.doFinal(plaintext);
-}
-
-private static byte[] decrypt(byte[] ciphertext) throws Exception {
-    SecretKeySpec secretKey = new SecretKeySpec(KEY_BYTES, "AES");
-    Cipher cipher = Cipher.getInstance("AES/ECB/PKCS5Padding");
-    cipher.init(Cipher.DECRYPT_MODE, secretKey);
-    return cipher.doFinal(ciphertext);
-}
+// Header: "MDTR" (4B) + 0x02 (1B) authenticated as AAD, followed by 12B random IV + GCM ciphertext/tag
+byte[] keyBytes = WorkspaceStorage.getOrCreateProjectKey(); // 256-bit SecureRandom key in Preferences
+Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(keyBytes, "AES"), new GCMParameterSpec(128, iv));
+cipher.updateAAD(header);
+byte[] ciphertext = cipher.doFinal(plaintext);
 ```
+
+Pre-`v2` `.mediatar` files without the `"MDTR\x02"` header are read via a legacy fallback and upgraded to `v2` AES-256-GCM on next save. All XML parsing disables `DOCTYPE`, external entities, and XInclude (`XMLConstants.FEATURE_SECURE_PROCESSING`).
 
 ---
 

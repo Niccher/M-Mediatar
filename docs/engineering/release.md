@@ -8,7 +8,7 @@ MMediatar dependencies must remain synchronized to ensure consistent desktop vid
 
 | MMediatar Release | Target JDK | JavaFX Release | GStreamer Core | FFmpeg Baseline | .mediatar Schema |
 |---|---|---|---|---|---|
-| **1.0.0 (Current)** | OpenJDK 11, 17, 21 | 22.0.1 | 1.16+ / 1.18+ / 1.20+ | 4.4+ / 5.x / 6.x / 7.x | 1.0 (XML/AES-128) |
+| **1.0.0 (Current)** | OpenJDK 11, 17, 21 | 22.0.1 | 1.16+ / 1.18+ / 1.20+ | 4.4+ / 5.x / 6.x / 7.x | 2.0 (XML/AES-256-GCM, v1 read fallback) |
 | **0.9.x (Beta)** | OpenJDK 11 | 21.0.2 | 1.16+ | 4.2+ | 1.0 (XML/AES-128) |
 
 ---
@@ -41,11 +41,12 @@ $$\text{MAJOR}.\text{MINOR}.\text{PATCH}$$
 
 ## Release Checklist
 
-- [ ] Update `<version>` in `pom.xml`.
-- [ ] Run complete test suite and verification smoke tests.
+- [ ] Update `<version>` in `pom.xml` to `<MAJOR>.<MINOR>.<PATCH>`.
+- [ ] Run complete test suite (`mvn -B clean test`) and verification smoke tests.
 - [ ] Execute `python3 scripts/lint-docs.py .` to ensure documentation quality passes cleanly.
-- [ ] Tag the git commit with `v<MAJOR>.<MINOR>.<PATCH>`.
-- [ ] Generate standalone JAR artifact (`mvn clean package`).
-- [ ] Verify test launch on clean Ubuntu, Fedora, and Arch installations.
+- [ ] Verify local binary builds (`./scripts/build-binary.sh --portable` and `--deb`) and `SHA256SUMS`.
+- [ ] Create an annotated git tag `v<MAJOR>.<MINOR>.<PATCH>` and push both branch and tag to `origin`.
+- [ ] Create the GitHub Release for `v<MAJOR>.<MINOR>.<PATCH>` and upload `dist/*.run`, `dist/*.deb` (and `dist/*.rpm` if built), and `dist/SHA256SUMS`.
+- [ ] Verify downloaded release binary on clean Ubuntu, Fedora, and Arch installations.
 
 For crash recovery and operational procedures, see [runbooks/restart.md](../runbooks/restart.md).

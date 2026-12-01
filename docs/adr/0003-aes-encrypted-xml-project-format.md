@@ -21,21 +21,21 @@ Should project files be stored as open JSON/YAML, binary Java serialization, an 
 1. **Option 1: Java Standard Object Serialization:** `ObjectOutputStream` / `Serializable`.
 2. **Option 2: Embedded SQLite Database:** Local SQL database file storing relational tables.
 3. **Option 3: Cleartext JSON / YAML:** Plain text structured documents (requires Jackson or Gson).
-4. **Option 4: AES-128 Encrypted XML Document:** W3C DOM XML tree encrypted using standard JDK AES cipher.
+4. **Option 4: AES-256-GCM Encrypted XML Document:** W3C DOM XML tree encrypted with authenticated AES-GCM using standard JDK crypto (`javax.crypto`).
 
 ## Decision Outcome
 
-Chosen **Option 4: AES-128 Encrypted XML Document** (`.mediatar`, implemented in `ProjectSerializer.java`).
+Chosen **Option 4: AES-256-GCM Encrypted XML Document** (`.mediatar`, implemented in `ProjectSerializer.java`), hardened against XXE and written atomically via sibling temp files.
 
 ### Consequences
 
 #### Positive
-- **No External Dependencies:** Uses `javax.xml.parsers.DocumentBuilder` and `javax.crypto.Cipher` bundled in OpenJDK 11.
-- **Backwards Compatibility:** XML schema enables optional tags and graceful fallback parsing when new properties are added.
-- **Tamper Resistance:** Prevents casual modification or corruption of clip offsets outside the editor.
+- **No External Dependencies:** Uses `javax.xml.parsers.DocumentBuilder` (with XXE protections) and `javax.crypto.Cipher` (`AES/GCM/NoPadding`) bundled in OpenJDK 11.
+- **Backwards Compatibility:** XML schema enables optional tags and graceful fallback parsing; legacy `v1` files are transparently read and upgraded to `v2` on save.
+- **Authenticated Integrity:** 128-bit GCM tag + header AAD detects any ciphertext tampering or file corruption immediately.
 
 #### Negative
-- **Key Invalidation Risk:** With a static compiled key, if the key is altered in a future version, old project files become inaccessible unless a migration path is provided.
-- **Manual Diagnostics Overhead:** Troubleshooting corrupted project files requires decrypting via OpenSSL before inspecting the XML tree.
+- **Machine-Bound Default Key:** Per-user keys stored in `Preferences` are local to the user profile; cross-machine sharing requires an optional passphrase export mode in a future release.
+- **Manual Diagnostics Overhead:** Troubleshooting corrupted project files requires decrypting with the user's key before inspecting the XML tree.
 
 For backup and offline XML diagnostics, see [Runbook: Backup and Restore](../runbooks/backup-and-restore.md).

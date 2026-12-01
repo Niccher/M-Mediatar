@@ -6,7 +6,7 @@
 <?import javafx.scene.text.Font?>
 
 <BorderPane fx:id="rootPane" prefWidth="980" prefHeight="700"
-            xmlns="http://javafx.com/javafx/11" xmlns:fx="http://javafx.com/fxml/1"
+            xmlns="http://javafx.com/javafx/22" xmlns:fx="http://javafx.com/fxml/1"
             fx:controller="com.nicch.mediatar.ExportDialogController">
     <padding><Insets top="20" right="20" bottom="20" left="20"/></padding>
 

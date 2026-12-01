@@ -54,15 +54,17 @@ erDiagram
 
 Project files in MMediatar are single-file encrypted archives with the extension `.mediatar`. 
 
-### Encryption Specification
-- **Cipher:** AES (`AES/ECB/PKCS5Padding`)
-- **Key Length:** 128-bit (16 bytes)
-- **Key Material:** Static application key (`MediatarKeySec26`)
-- **Payload:** UTF-8 encoded XML document
+### Encryption Specification (`v2`)
+- **Cipher:** Authenticated AES-GCM (`AES/GCM/NoPadding`, 128-bit auth tag)
+- **Key Length:** 256-bit (32 bytes)
+- **Key Material:** Per-user `SecureRandom` key persisted in `WorkspaceStorage` (`java.util.prefs.Preferences`)
+- **Header & IV:** 4-byte `"MDTR"` magic + `0x02` version (authenticated as AAD) + 12-byte random IV per save
+- **Payload:** UTF-8 encoded XML document (parsed with XXE/DOCTYPE protections; written atomically via sibling `.tmp` file)
+- **Legacy Read Fallback:** Pre-`v2` files remain readable and upgrade transparently to `v2` on next save
 
 ```
 +-------------------------------------------------------+
-|  AES-128 Ciphertext (.mediatar file)                  |
+|  MDTR\x02 Header (AAD) + 12B IV + AES-256-GCM + Tag   |
 |  +-------------------------------------------------+  |
 |  | Decrypted XML Document (version 1.0)             |  |
 |  | <project version="1.0">                         |  |

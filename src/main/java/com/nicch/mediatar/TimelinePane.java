@@ -13,9 +13,16 @@ import javafx.scene.paint.Color;
 import javafx.scene.text.Font;
 
 import java.io.File;
+import java.net.URI;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.Consumer;
 
+/**
+ * Custom JavaFX {@link Region} rendering the 5-track non-linear timeline on a single
+ * {@link Canvas}, supporting logarithmic zoom, magnetic snapping, blade splitting,
+ * clip resizing/dragging, 50 Hz audio waveform overlays, and external drag-and-drop.
+ */
 public class TimelinePane extends Region {
     private final Canvas canvas;
     private List<MainWorkhorse.TimelineTrack> tracks;
@@ -27,6 +34,8 @@ public class TimelinePane extends Region {
     private Consumer<MainWorkhorse.TimelineClip> onClipSelected;
     private Runnable onPlayPauseRequested; // Callback for the context menu
     private Consumer<Double> onPlayheadScrubbed;
+    private Runnable onBeforeMutation;
+    private boolean dragSnapshotRecorded = false;
     
     private Tooltip hoverMetadataTooltip;
     private ContextMenu rightClickMenu;
@@ -65,6 +74,7 @@ public class TimelinePane extends Region {
         canvas.setOnMouseReleased(e -> {
             dragMode = DragMode.NONE;
             draggedClip = null;
+            dragSnapshotRecorded = false;
             canvas.setCursor(currentTool == ToolMode.BLADE ? Cursor.CROSSHAIR : Cursor.DEFAULT);
             redraw();
         });
@@ -77,11 +87,8 @@ public class TimelinePane extends Region {
         canvas.setOnDragDropped(e -> {
             Dragboard db = e.getDragboard();
             if (db.hasString()) {
-                String path = db.getString();
-                if (path.startsWith("file://")) path = path.replace("file://", "");
-                
-                File file = new File(path);
-                if (file.exists()) {
+                File file = resolveDroppedFile(db.getString());
+                if (file != null && file.isFile()) {
                     if(getMaxTime() == 0) zoomSecondsPerPixel = 10.0 / Math.max(1, getWidth());
                     
                     double dropTime = e.getX() * zoomSecondsPerPixel;
@@ -128,6 +135,21 @@ public class TimelinePane extends Region {
     public void setOnPlayheadScrubbed(Consumer<Double> callback) {
         this.onPlayheadScrubbed = callback;
     }
+
+    public void setOnBeforeMutation(Runnable callback) {
+        this.onBeforeMutation = callback;
+    }
+
+    public void clearSelection() {
+        this.selectedClip = null;
+        redraw();
+    }
+
+    private void recordMutation() {
+        if (onBeforeMutation != null) {
+            onBeforeMutation.run();
+        }
+    }
     
     private void setupTooltipsAndMenus() {
         hoverMetadataTooltip = new Tooltip();
@@ -147,27 +169,30 @@ public class TimelinePane extends Region {
         });
         
         splitAvItem.setOnAction(e -> {
-            if (selectedClip != null) {
-                // Find which track V1 (VIDEO) is on
-                int videoTrackIdx = -1;
+            if (selectedClip != null && selectedClip.getMediaItem() != null
+                    && selectedClip.getTrackIndex() >= 0 && selectedClip.getTrackIndex() < tracks.size()
+                    && tracks.get(selectedClip.getTrackIndex()).getType() == MainWorkhorse.TrackType.VIDEO) {
                 int audioTrackIdx = -1;
                 for (int i = 0; i < tracks.size(); i++) {
-                    if (tracks.get(i).getType() == MainWorkhorse.TrackType.VIDEO && videoTrackIdx == -1) videoTrackIdx = i;
-                    if (tracks.get(i).getType() == MainWorkhorse.TrackType.AUDIO && audioTrackIdx == -1) audioTrackIdx = i;
+                    if (tracks.get(i).getType() == MainWorkhorse.TrackType.AUDIO) {
+                        audioTrackIdx = i;
+                        break;
+                    }
                 }
-                if (selectedClip.getTrackIndex() == videoTrackIdx && audioTrackIdx >= 0) {
+                if (audioTrackIdx >= 0) {
+                    recordMutation();
                     MainWorkhorse.TimelineClip audioExt = new MainWorkhorse.TimelineClip(
                         selectedClip.getMediaItem(), selectedClip.getStartSeconds(), selectedClip.getDurationSeconds(), audioTrackIdx, selectedClip.getMediaStartOffset()
                     );
+                    audioExt.setPlaybackSpeed(selectedClip.getPlaybackSpeed());
+                    audioExt.setDurationCustomized(selectedClip.isDurationCustomized());
                     String origName = selectedClip.getMediaItem().getFileName();
                     int dotIdx = origName.lastIndexOf('.');
-                    String audioName = (dotIdx > 0 ? origName.substring(0, dotIdx) : origName) + " (Audio).mp3";
+                    String audioName = (dotIdx > 0 ? origName.substring(0, dotIdx) : origName) + " (Audio)";
                     audioExt.setAliasName(audioName);
                     
                     tracks.get(audioTrackIdx).getClips().add(audioExt);
-                    if (audioExt.getMediaItem() != null) {
-                        audioExt.getMediaItem().addOnLoadCallback(this::redraw);
-                    }
+                    audioExt.getMediaItem().addOnLoadCallback(this::redraw);
                     selectedClip.setMuted(true);
                     redraw();
                 }
@@ -176,6 +201,7 @@ public class TimelinePane extends Region {
         
         muteItem.setOnAction(e -> {
             if (selectedClip != null) {
+                recordMutation();
                 selectedClip.setMuted(!selectedClip.isMuted());
                 redraw();
             }
@@ -183,9 +209,11 @@ public class TimelinePane extends Region {
         
         trimItem.setOnAction(e -> {
             if (selectedClip != null && selectedClip.getDurationSeconds() > 2.0) {
+                recordMutation();
                 selectedClip.setStartSeconds(selectedClip.getStartSeconds() + 1.0);
                 selectedClip.setDurationSeconds(selectedClip.getDurationSeconds() - 2.0);
-                selectedClip.setMediaStartOffset(selectedClip.getMediaStartOffset() + 1.0);
+                selectedClip.setMediaStartOffset(selectedClip.getMediaStartOffset() + (1.0 * selectedClip.getPlaybackSpeed()));
+                selectedClip.setDurationCustomized(true);
                 redraw();
             }
         });
@@ -194,8 +222,12 @@ public class TimelinePane extends Region {
             if (selectedClip != null) {
                 MainWorkhorse.TimelineTrack track = tracks.get(selectedClip.getTrackIndex());
                 for (MainWorkhorse.TimelineClip other : track.getClips()) {
-                    if (other != selectedClip && Math.abs(selectedClip.getStartSeconds() + selectedClip.getDurationSeconds() - other.getStartSeconds()) < 0.5) {
+                    if (other != selectedClip
+                            && Math.abs(selectedClip.getStartSeconds() + selectedClip.getDurationSeconds() - other.getStartSeconds()) < 0.5
+                            && canMergeClips(selectedClip, other, track.getType())) {
+                        recordMutation();
                         selectedClip.setDurationSeconds(selectedClip.getDurationSeconds() + other.getDurationSeconds());
+                        selectedClip.setDurationCustomized(true);
                         track.getClips().remove(other);
                         redraw();
                         break;
@@ -269,12 +301,13 @@ public class TimelinePane extends Region {
         if (tracks == null) return;
         double w = getWidth();
         double h = getHeight();
+        if (w <= 0 || h <= 0) return;
         canvas.setWidth(w);
         canvas.setHeight(h);
         
         double maxTimelineDuration = Math.max(10.0, getMaxTime());
         double baseZoomSecondsPerPixel = (maxTimelineDuration * 1.1) / Math.max(1, w);
-        double maxZoomSecondsPerPixel = 0.02; // very zoomed in
+        double maxZoomSecondsPerPixel = Math.min(0.02, baseZoomSecondsPerPixel);
         double fraction = Math.max(0, Math.min(1.0, (currentZoomLevel - 1.0) / 99.0));
         
         // Logarithmic scale for smoother zooming experience
@@ -295,7 +328,7 @@ public class TimelinePane extends Region {
             gc.setStroke(Color.rgb(120, 120, 120, 0.5));
             gc.strokeLine(0, y + trackH, w, y + trackH);
             
-            gc.setFill(ThemeManager.currentTheme == ThemeManager.Theme.DARK ? Color.LIGHTGRAY : Color.DARKGRAY);
+            gc.setFill(ThemeManager.getCurrentTheme() == ThemeManager.Theme.DARK ? Color.LIGHTGRAY : Color.DARKGRAY);
             gc.fillText(track.getName(), 10, y + 20);
 
             for (MainWorkhorse.TimelineClip clip : track.getClips()) {
@@ -342,6 +375,7 @@ public class TimelinePane extends Region {
                 for (double px = 0; px < clipW; px += 1.0) {
                     double timeInClip = px * zoomSecondsPerPixel;
                     double mediaTime = clip.getMediaStartOffset() + timeInClip;
+                    // Why * 50.0: MainWorkhorse.MediaItem.extractPeaks resamples audio at 50 Hz (-ar 50).
                     int peakIdx = (int) (mediaTime * 50.0);
                     
                     if (peakIdx >= 0 && peakIdx < peaks.length) {
@@ -370,7 +404,7 @@ public class TimelinePane extends Region {
         gc.setFill(Color.rgb(100, 100, 100, 0.3));
         gc.fillRect(0, 0, w, RULER_HEIGHT);
         
-        gc.setFill(ThemeManager.currentTheme == ThemeManager.Theme.DARK ? Color.WHITE : Color.BLACK);
+        gc.setFill(ThemeManager.getCurrentTheme() == ThemeManager.Theme.DARK ? Color.WHITE : Color.BLACK);
         int step = Math.max(1, (int)(maxTime / 10)); 
         for(int i = 0; i <= maxTime * 1.1; i += step) {
              double xPos = i / zoomSecondsPerPixel;
@@ -487,6 +521,10 @@ public class TimelinePane extends Region {
         }
 
         if (draggedClip == null || currentTool != ToolMode.SELECTION) return;
+        if (!dragSnapshotRecorded && (dragMode == DragMode.MOVE_CLIP || dragMode == DragMode.RESIZE_LEFT || dragMode == DragMode.RESIZE_RIGHT)) {
+            recordMutation();
+            dragSnapshotRecorded = true;
+        }
         
         double deltaTime = (e.getX() - dragStartMouseX) * zoomSecondsPerPixel;
 
@@ -545,6 +583,7 @@ public class TimelinePane extends Region {
                     draggedClip.setStartSeconds(newStartL);
                     draggedClip.setDurationSeconds(newDur);
                     draggedClip.setMediaStartOffset(Math.max(0, dragStartClipOffset + offsetShift));
+                    draggedClip.setDurationCustomized(true);
                 }
                 break;
             case RESIZE_RIGHT:
@@ -556,7 +595,10 @@ public class TimelinePane extends Region {
                     double maxDur = draggedClip.getMediaItem().getDurationSeconds() - draggedClip.getMediaStartOffset();
                     if (maxDur > 0.5) newDurR = Math.min(newDurR, maxDur);
                 }
-                if (newDurR > 0.5) draggedClip.setDurationSeconds(newDurR);
+                if (newDurR > 0.5) {
+                    draggedClip.setDurationSeconds(newDurR);
+                    draggedClip.setDurationCustomized(true);
+                }
                 break;
         }
         redraw();
@@ -564,18 +606,66 @@ public class TimelinePane extends Region {
 
     private void executeSplit(MainWorkhorse.TimelineClip clip, double splitTime) {
         if (splitTime <= clip.getStartSeconds() || splitTime >= clip.getStartSeconds() + clip.getDurationSeconds()) return;
+        recordMutation();
 
         double leftDur = splitTime - clip.getStartSeconds();
         double rightDur = clip.getDurationSeconds() - leftDur;
 
-        MainWorkhorse.TimelineClip right = new MainWorkhorse.TimelineClip(
-                clip.getMediaItem(), splitTime, rightDur, clip.getTrackIndex(), clip.getMediaStartOffset() + leftDur);
+        MainWorkhorse.TimelineTrack track = tracks.get(clip.getTrackIndex());
+        MainWorkhorse.TimelineClip right;
+        if (track.getType() == MainWorkhorse.TrackType.TEXT) {
+            right = new MainWorkhorse.TimelineClip(clip.getTextContent(), splitTime, rightDur, clip.getTrackIndex());
+            right.setTextColor(clip.getTextColor());
+            right.setFontSize(clip.getFontSize());
+        } else {
+            double rightOffset = clip.getMediaStartOffset() + (leftDur * clip.getPlaybackSpeed());
+            right = new MainWorkhorse.TimelineClip(clip.getMediaItem(), splitTime, rightDur, clip.getTrackIndex(), rightOffset);
+            right.setPlaybackSpeed(clip.getPlaybackSpeed());
+            right.setScale(clip.getScale());
+            right.setPosX(clip.getPosX());
+            right.setPosY(clip.getPosY());
+        }
+        right.setOpacity(clip.getOpacity());
+        right.setMuted(clip.isMuted());
+        right.setAliasName(clip.getAliasName());
+        right.setDurationCustomized(true);
+
         clip.setDurationSeconds(leftDur);
-        tracks.get(clip.getTrackIndex()).getClips().add(right);
+        clip.setDurationCustomized(true);
+        track.getClips().add(right);
         if (right.getMediaItem() != null) {
             right.getMediaItem().addOnLoadCallback(this::redraw);
         }
         redraw();
+    }
+
+    static File resolveDroppedFile(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return null;
+        String trimmed = raw.trim();
+        if (trimmed.startsWith("file://")) {
+            try {
+                return new File(URI.create(trimmed));
+            } catch (IllegalArgumentException ignored) {
+                return new File(trimmed.substring("file://".length()));
+            }
+        }
+        return new File(trimmed);
+    }
+
+    static boolean canMergeClips(MainWorkhorse.TimelineClip first, MainWorkhorse.TimelineClip second, MainWorkhorse.TrackType trackType) {
+        if (first == null || second == null) return false;
+        if (trackType == MainWorkhorse.TrackType.TEXT) {
+            return Objects.equals(first.getTextContent(), second.getTextContent());
+        }
+        if (first.getMediaItem() == null || second.getMediaItem() == null) return false;
+        if (!Objects.equals(first.getMediaItem().getFile().getAbsolutePath(), second.getMediaItem().getFile().getAbsolutePath())) {
+            return false;
+        }
+        if (Math.abs(first.getPlaybackSpeed() - second.getPlaybackSpeed()) >= 0.01) {
+            return false;
+        }
+        double expectedSecondOffset = first.getMediaStartOffset() + (first.getDurationSeconds() * first.getPlaybackSpeed());
+        return Math.abs(expectedSecondOffset - second.getMediaStartOffset()) < 0.5;
     }
 
     private double applySnapMagnetism(double time, MainWorkhorse.TimelineClip ignoreClip) {
@@ -618,12 +708,13 @@ public class TimelinePane extends Region {
     }
 
     public void addClipExternal(MainWorkhorse.MediaItem item, double startTime, int trackIdx) {
+        recordMutation();
         double dur = (item != null) ? item.getDurationSeconds() : 5.0;
         MainWorkhorse.TimelineClip clip = new MainWorkhorse.TimelineClip(item, startTime, dur, trackIdx);
         tracks.get(trackIdx).getClips().add(clip);
         if (item != null) {
             item.addOnLoadCallback(() -> {
-                if (item.getDurationSeconds() > 0) {
+                if (!clip.isDurationCustomized() && item.getDurationSeconds() > 0) {
                     clip.setDurationSeconds(item.getDurationSeconds());
                 }
                 redraw();
@@ -640,6 +731,7 @@ public class TimelinePane extends Region {
 
     public void deleteSelectedClip() {
         if (selectedClip != null) {
+            recordMutation();
             tracks.get(selectedClip.getTrackIndex()).getClips().remove(selectedClip);
             selectClip(null);
             redraw();

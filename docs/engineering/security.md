@@ -53,20 +53,20 @@ public static String escapeDrawText(String input) {
 
 ## Project Encryption Implementation
 
-Project state is encrypted on disk via `ProjectSerializer`:
+Project state is encrypted on disk via `ProjectSerializer` using authenticated encryption (`v2` format):
 
 | Attribute | Specification |
 |---|---|
-| **Algorithm** | Advanced Encryption Standard (AES) |
-| **Cipher Transformation** | `AES/ECB/PKCS5Padding` |
-| **Key Size** | 128-bit (16 bytes) |
-| **Key Material** | `MediatarKeySec26` |
+| **Algorithm** | Advanced Encryption Standard (AES-GCM) |
+| **Cipher Transformation** | `AES/GCM/NoPadding` (128-bit authentication tag) |
+| **Key Size** | 256-bit (32 bytes) |
+| **Key Material** | Per-user `SecureRandom` key persisted in `WorkspaceStorage` (`java.util.prefs.Preferences`) |
+| **Header & AAD** | 4-byte magic `"MDTR"` + 1-byte version `0x02` (authenticated as AAD) + 12-byte random IV per save |
+| **XML Hardening** | `FEATURE_SECURE_PROCESSING`, `disallow-doctype-decl`, external entities/DTDs and XInclude disabled |
 
-### Hardening Recommendations for Future Releases
+### Legacy Compatibility & Future Options
 
-1. **Migrate to AES-GCM:**  
-   Replace `AES/ECB` with `AES/GCM/NoPadding` (Galois/Counter Mode) to provide authenticated encryption with integrity verification, preventing ciphertext tampering.
-2. **User-Provided Passphrases:**  
-   Derive encryption keys at runtime using PBKDF2 with SHA-256 and a random per-file salt rather than compiling a static key into the application bytecode.
+1. **Legacy `v1` Read-Only Fallback:** Existing pre-`v2` `.mediatar` files lacking the `"MDTR\x02"` header are decrypted via legacy fallback and upgraded to `v2` AES-256-GCM on next save.
+2. **Optional Cross-Machine Passphrases:** Future releases may add an optional user-provided passphrase mode (PBKDF2-HMAC-SHA256) for sharing encrypted `.mediatar` files across workstations.
 
 For version compatibility and dependency matrices, see [release.md](release.md).

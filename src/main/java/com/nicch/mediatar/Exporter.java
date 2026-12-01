@@ -4,24 +4,80 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.net.URL;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
+/**
+ * Multi-pass native FFmpeg rendering engine that normalizes timeline clips,
+ * generates black/thumbnail gap segments, composites V2 PiP and T1 text overlays,
+ * and mixes audio tracks into the final container on a background daemon thread.
+ */
 public class Exporter {
 
     private static final java.util.Set<String> AUDIO_EXTS = new java.util.HashSet<>(
         java.util.Arrays.asList(".mp3", ".wav", ".aac", ".m4a", ".flac", ".ogg", ".wma")
     );
 
-    public static void exportTimeline(List<MainWorkhorse.TimelineTrack> tracks, ExportConfig config) {
-        new Thread(() -> {
+    /**
+     * Handle for an asynchronous timeline export, supporting cooperative and forced
+     * cancellation of the active FFmpeg subprocess.
+     */
+    public static class ExportHandle {
+        private final AtomicBoolean cancelled = new AtomicBoolean(false);
+        private final AtomicReference<Process> activeProcess = new AtomicReference<>();
+
+        public void cancel() {
+            cancelled.set(true);
+            Process p = activeProcess.getAndSet(null);
+            if (p != null && p.isAlive()) {
+                p.destroyForcibly();
+            }
+        }
+
+        public boolean isCancelled() {
+            return cancelled.get();
+        }
+
+        void setActiveProcess(Process process) {
+            activeProcess.set(process);
+            if (cancelled.get() && process != null && process.isAlive()) {
+                process.destroyForcibly();
+            }
+        }
+
+        void clearActiveProcess(Process process) {
+            activeProcess.compareAndSet(process, null);
+        }
+
+        void checkCancelled() throws InterruptedException {
+            if (cancelled.get()) {
+                throw new InterruptedException("Export cancelled by user.");
+            }
+        }
+    }
+
+    public static ExportHandle exportTimeline(List<MainWorkhorse.TimelineTrack> tracks, ExportConfig config) {
+        ExportHandle handle = new ExportHandle();
+        Thread worker = new Thread(() -> {
             long startTime = System.currentTimeMillis();
+            File tempDir = null;
             try {
-                File tempDir = Files.createTempDirectory("mediatar_export").toFile();
-                File audioThumbnail = getAudioThumbnailPath();
+                if (config == null) {
+                    throw new IllegalArgumentException("ExportConfig must not be null.");
+                }
+                config.validate();
+                if (tracks == null) {
+                    throw new IllegalArgumentException("Timeline tracks must not be null.");
+                }
+                handle.checkCancelled();
+
+                tempDir = Files.createTempDirectory("mediatar_export").toFile();
+                File audioThumbnail = getAudioThumbnailPath(tempDir);
 
                 boolean audioOnlyOutput = config.isAudioOnlyFormat();
                 File v1Master = null;
@@ -32,16 +88,17 @@ public class Exporter {
                 MainWorkhorse.TimelineTrack v2 = videoTracks.size() > 1 ? videoTracks.get(1) : null;
 
                 if (!audioOnlyOutput && v1 != null && !v1.getClips().isEmpty()) {
-                    v1Master = processVideoTrack(v1, tempDir, "v1", config, audioThumbnail);
+                    v1Master = processVideoTrack(v1, tempDir, "v1", config, audioThumbnail, handle);
                 }
 
                 // Gather all audio tracks (A1/A2)
                 List<File> audioMasters = new ArrayList<>();
                 for (int i = 0; i < tracks.size(); i++) {
+                    handle.checkCancelled();
                     MainWorkhorse.TimelineTrack track = tracks.get(i);
                     if (track != null && track.getType() == MainWorkhorse.TrackType.AUDIO && !track.getClips().isEmpty()) {
                         String prefix = "track_" + i;
-                        File aMaster = processAudioTrack(track, tempDir, prefix, config, audioThumbnail);
+                        File aMaster = processAudioTrack(track, tempDir, prefix, config, audioThumbnail, handle);
                         if (aMaster != null && aMaster.exists()) {
                             audioMasters.add(aMaster);
                         }
@@ -50,7 +107,8 @@ public class Exporter {
                 
                 // Extract audio from V2 clips so they mix correctly in the final output
                 if (v2 != null && !v2.getClips().isEmpty()) {
-                    File v2AudioMaster = processAudioTrack(v2, tempDir, "v2_audio", config, audioThumbnail);
+                    handle.checkCancelled();
+                    File v2AudioMaster = processAudioTrack(v2, tempDir, "v2_audio", config, audioThumbnail, handle);
                     if (v2AudioMaster != null && v2AudioMaster.exists()) {
                         audioMasters.add(v2AudioMaster);
                     }
@@ -63,13 +121,30 @@ public class Exporter {
                 boolean needsOverlay = !audioOnlyOutput && (hasText || hasV2);
 
                 if (v1Master != null && needsOverlay) {
-                    v1Master = processOverlayPass(t1, v2, v1Master, tempDir, "v1_overlaid", config);
+                    v1Master = processOverlayPass(t1, v2, v1Master, tempDir, "v1_overlaid", config, handle);
                 } else if (v1Master == null && !audioMasters.isEmpty() && needsOverlay) {
                     // Audio-only timeline exported with overlays (audioMasters.get(0) contains the audio thumbnail video)
                     File baseVideo = audioMasters.get(0);
-                    File overlaid = processOverlayPass(t1, v2, baseVideo, tempDir, "audio_overlaid", config);
+                    File overlaid = processOverlayPass(t1, v2, baseVideo, tempDir, "audio_overlaid", config, handle);
                     audioMasters.set(0, overlaid);
+                } else if (v1Master == null && audioMasters.isEmpty() && needsOverlay) {
+                    // Overlay-only timeline (e.g. T1 text or V2 PiP without V1 or audio tracks)
+                    double maxOverlayEnd = 0.0;
+                    if (t1 != null) {
+                        for (MainWorkhorse.TimelineClip c : t1.getClips()) {
+                            maxOverlayEnd = Math.max(maxOverlayEnd, c.getStartSeconds() + c.getDurationSeconds());
+                        }
+                    }
+                    if (v2 != null) {
+                        for (MainWorkhorse.TimelineClip c : v2.getClips()) {
+                            maxOverlayEnd = Math.max(maxOverlayEnd, c.getStartSeconds() + c.getDurationSeconds());
+                        }
+                    }
+                    File blankBase = generateBlankVideo(tempDir, "overlay_base", Math.max(0.5, maxOverlayEnd), config, handle);
+                    v1Master = processOverlayPass(t1, v2, blankBase, tempDir, "v1_overlaid", config, handle);
                 }
+
+                handle.checkCancelled();
 
                 // Phase 4: Final Mixdown
                 List<String> mixCmd = new ArrayList<>();
@@ -135,32 +210,43 @@ public class Exporter {
 
                 mixCmd.add(config.getDestinationFile().getAbsolutePath());
 
-                config.getCallback().onLog("\n▶ Final Mixdown...");
-                runProcess(mixCmd, config);
-
-                // Cleanup temp files
-                config.getCallback().onLog("🧹 Cleaning up temporary files...");
-                File[] files = tempDir.listFiles();
-                if (files != null) for (File f : files) f.delete();
-                tempDir.delete();
+                log(config, "\n▶ Final Mixdown...");
+                runProcess(mixCmd, config, handle);
 
                 long endTime = System.currentTimeMillis();
                 long durationSec = (endTime - startTime) / 1000;
-                config.getCallback().onLog(String.format("\n✅ Export completed successfully in %d seconds.", durationSec));
+                log(config, String.format("\n✅ Export completed successfully in %d seconds.", durationSec));
 
-                config.getCallback().onComplete(true, config.getDestinationFile());
+                if (config.getCallback() != null) {
+                    config.getCallback().onComplete(true, config.getDestinationFile());
+                }
 
             } catch (Exception e) {
-                e.printStackTrace();
-                config.getCallback().onLog("🔴 ERROR: " + e.getMessage());
-                config.getCallback().onComplete(false, null);
+                if (!handle.isCancelled()) {
+                    e.printStackTrace();
+                    log(config, "🔴 ERROR: " + e.getMessage());
+                } else {
+                    log(config, "⚠ Export cancelled.");
+                }
+                if (config != null && config.getCallback() != null) {
+                    config.getCallback().onComplete(false, null);
+                }
+            } finally {
+                if (tempDir != null && tempDir.exists()) {
+                    log(config, "🧹 Cleaning up temporary files...");
+                    deleteRecursively(tempDir);
+                }
             }
-        }).start();
+        }, "mediatar-export-worker");
+        worker.setDaemon(true);
+        worker.start();
+        return handle;
     }
 
     // ─── Overlay Track Processing ────────────────────────────────────────────────
-    private static File processOverlayPass(MainWorkhorse.TimelineTrack t1, MainWorkhorse.TimelineTrack v2, File v1Master, File tempDir, String prefix, ExportConfig config) throws Exception {
-        config.getCallback().onLog("\n── Applying Overlays (PiP / Text) ──");
+    private static File processOverlayPass(MainWorkhorse.TimelineTrack t1, MainWorkhorse.TimelineTrack v2, File v1Master, File tempDir, String prefix, ExportConfig config, ExportHandle handle) throws Exception {
+        handle.checkCancelled();
+        log(config, "\n── Applying Overlays (PiP / Text) ──");
         File textOut = new File(tempDir, prefix + "_master.mp4");
         
         List<String> cmd = new ArrayList<>();
@@ -168,18 +254,22 @@ public class Exporter {
         cmd.add("-i"); cmd.add(v1Master.getAbsolutePath());
         
         List<File> v2ProcessedClips = new ArrayList<>();
+        List<MainWorkhorse.TimelineClip> v2ValidClips = new ArrayList<>();
         if (v2 != null && !v2.getClips().isEmpty()) {
             int clipIdx = 0;
             for (MainWorkhorse.TimelineClip clip : v2.getClips()) {
+                handle.checkCancelled();
+                if (clip.getMediaItem() == null || clip.getMediaItem().getFile() == null) continue;
                 boolean srcIsAudio = isAudioOnlyFile(clip.getMediaItem().getFile().getName());
                 // Use processVideoClip instead of processPiPClip so V2 gets the same aspect ratio/padding as V1
                 File processed = srcIsAudio
-                    ? processAudioAsVideoClip(clip, tempDir, "v2_pip_" + clipIdx, config, null)
-                    : processVideoClip(clip, tempDir, "v2_pip_" + clipIdx, config);
+                    ? processAudioAsVideoClip(clip, tempDir, "v2_pip_" + clipIdx, config, null, handle)
+                    : processVideoClip(clip, tempDir, "v2_pip_" + clipIdx, config, handle);
                 v2ProcessedClips.add(processed);
+                v2ValidClips.add(clip);
                 // itsoffset shifts the input PTS by +startSeconds so the clip
                 // lines up with the global timeline inside filter_complex
-                cmd.add("-itsoffset"); cmd.add(String.valueOf(clip.getStartSeconds()));
+                cmd.add("-itsoffset"); cmd.add(String.format(java.util.Locale.US, "%.3f", clip.getStartSeconds()));
                 cmd.add("-i"); cmd.add(processed.getAbsolutePath());
                 clipIdx++;
             }
@@ -191,21 +281,22 @@ public class Exporter {
         int v2Idx = 0;
 
         if (!v2ProcessedClips.isEmpty()) {
-            for (MainWorkhorse.TimelineClip clip : v2.getClips()) {
+            for (MainWorkhorse.TimelineClip clip : v2ValidClips) {
                 String inPad = "[" + inputIdx + ":v]";
                 String scalePad = "[v2_scale_" + v2Idx + "]";
                 String outPad = "[ov_" + v2Idx + "]";
                 
-                double s = clip.getScale();
-                filter.append(inPad).append("scale=iw*").append(s).append(":ih*").append(s).append(scalePad).append(";");
+                double s = Math.max(0.05, clip.getScale());
+                filter.append(String.format(java.util.Locale.US, "%sscale=iw*%.4f:ih*%.4f%s;", inPad, s, s, scalePad));
                 
-                String xExpr = "(W/2)+(" + clip.getPosX() + "*3)-(w/2)";
-                String yExpr = "(H/2)+(" + clip.getPosY() + "*3)-(h/2)";
+                String xExpr = buildOverlayAxisExpr('W', 'w', clip.getPosX(), 640.0);
+                String yExpr = buildOverlayAxisExpr('H', 'h', clip.getPosY(), 360.0);
                 
                 double start = clip.getStartSeconds();
                 double end = start + clip.getDurationSeconds();
-                filter.append(currentPad).append(scalePad).append("overlay=x='").append(xExpr).append("':y='").append(yExpr)
-                      .append("':enable='between(t,").append(start).append(",").append(end).append(")'").append(outPad).append(";");
+                filter.append(String.format(java.util.Locale.US,
+                    "%s%soverlay=x='%s':y='%s':enable='between(t,%.3f,%.3f)'%s;",
+                    currentPad, scalePad, xExpr, yExpr, start, end, outPad));
                 
                 currentPad = outPad;
                 inputIdx++;
@@ -221,20 +312,20 @@ public class Exporter {
                 if (clip.getTextContent() == null || clip.getTextContent().trim().isEmpty()) continue;
                 hasText = true;
                 File textFile = new File(tempDir, prefix + "_text_" + clipIdx + ".txt");
-                java.nio.file.Files.writeString(textFile.toPath(), clip.getTextContent());
+                java.nio.file.Files.writeString(textFile.toPath(), clip.getTextContent(), StandardCharsets.UTF_8);
                 
-                String color = clip.getTextColor().replace("#", "0x");
-                int size = clip.getFontSize();
+                String color = sanitizeHexColor(clip.getTextColor());
+                int size = Math.max(8, Math.min(512, clip.getFontSize()));
                 double opacity = clip.getOpacity();
                 if (opacity <= 0.0) opacity = 1.0;
                 double start = clip.getStartSeconds();
                 double end = start + clip.getDurationSeconds();
                 
-                String escapedPath = textFile.getAbsolutePath().replace("\\", "/").replace(":", "\\:").replace("'", "\\'");
+                String escapedPath = escapeFilterPath(textFile.getAbsolutePath());
                 
                 // Find a usable font — fall back through common Linux locations
                 String fontFile = findFontFile();
-                String fontOption = fontFile != null ? ":fontfile='" + fontFile + "'" : "";
+                String fontOption = fontFile != null ? ":fontfile='" + escapeFilterPath(fontFile) + "'" : "";
                 
                 if (textFilters.length() > 0) textFilters.append(",");
                 textFilters.append(String.format(java.util.Locale.US,
@@ -266,50 +357,56 @@ public class Exporter {
         cmd.add("-c:a"); cmd.add("copy");
         cmd.add("-c:v"); cmd.add(config.getVideoCodec());
         cmd.add("-b:v"); cmd.add(config.getVideoBitrate());
-        cmd.add("-preset"); cmd.add("fast");
+        addVideoPresetIfSupported(cmd, config.getVideoCodec());
         cmd.add(textOut.getAbsolutePath());
         
-        runProcess(cmd, config);
+        runProcess(cmd, config, handle);
         return textOut;
     }
 
     // ─── Video Track Processing ────────────────────────────────────────────────
     private static File processVideoTrack(MainWorkhorse.TimelineTrack track, File tempDir,
-                                          String prefix, ExportConfig config, File audioThumbnail) throws Exception {
-        config.getCallback().onLog("\n── Processing Video Track: " + prefix.toUpperCase() + " ──");
+                                          String prefix, ExportConfig config, File audioThumbnail, ExportHandle handle) throws Exception {
+        log(config, "\n── Processing Video Track: " + prefix.toUpperCase() + " ──");
         List<MainWorkhorse.TimelineClip> clips = new ArrayList<>(track.getClips());
         clips.sort(Comparator.comparingDouble(c -> c.getStartSeconds()));
 
         File concatList = new File(tempDir, prefix + "_concat.txt");
-        PrintWriter writer = new PrintWriter(concatList);
-
         double currentTime = 0;
         int clipIdx = 0;
 
-        for (MainWorkhorse.TimelineClip clip : clips) {
-            if (clip.getStartSeconds() > currentTime + 0.001) {
-                double gapDuration = clip.getStartSeconds() - currentTime;
-                config.getCallback().onLog("  ⬛ Generating " + String.format("%.2f", gapDuration) + "s black gap...");
-                File gapFile = generateBlankVideo(tempDir, prefix + "_gap_" + clipIdx, gapDuration, config);
-                writer.println("file '" + gapFile.getAbsolutePath() + "'");
+        try (PrintWriter writer = new PrintWriter(concatList, StandardCharsets.UTF_8)) {
+            for (MainWorkhorse.TimelineClip clip : clips) {
+                handle.checkCancelled();
+                if (clip.getMediaItem() == null || clip.getMediaItem().getFile() == null) continue;
+                if (clip.getStartSeconds() > currentTime + 0.001) {
+                    double gapDuration = clip.getStartSeconds() - currentTime;
+                    log(config, "  ⬛ Generating " + String.format(java.util.Locale.US, "%.2f", gapDuration) + "s black gap...");
+                    File gapFile = generateBlankVideo(tempDir, prefix + "_gap_" + clipIdx, gapDuration, config, handle);
+                    writer.println("file '" + escapeConcatPath(gapFile.getAbsolutePath()) + "'");
+                }
+
+                log(config, "  🎬 Rendering: " + clip.getAliasName());
+                boolean srcIsAudio = isAudioOnlyFile(clip.getMediaItem().getFile().getName());
+                File processedClip = srcIsAudio
+                    ? processAudioAsVideoClip(clip, tempDir, prefix + "_clip_" + clipIdx, config, audioThumbnail, handle)
+                    : processVideoClip(clip, tempDir, prefix + "_clip_" + clipIdx, config, handle);
+                writer.println("file '" + escapeConcatPath(processedClip.getAbsolutePath()) + "'");
+
+                double safeSpeed = Math.max(0.25, Math.min(4.0, clip.getPlaybackSpeed()));
+                currentTime = clip.getStartSeconds() + (clip.getDurationSeconds() / safeSpeed);
+                clipIdx++;
             }
-
-            config.getCallback().onLog("  🎬 Rendering: " + clip.getAliasName());
-            boolean srcIsAudio = isAudioOnlyFile(clip.getMediaItem().getFile().getName());
-            File processedClip = srcIsAudio
-                ? processAudioAsVideoClip(clip, tempDir, prefix + "_clip_" + clipIdx, config, audioThumbnail)
-                : processVideoClip(clip, tempDir, prefix + "_clip_" + clipIdx, config);
-            writer.println("file '" + processedClip.getAbsolutePath() + "'");
-
-            currentTime = clip.getStartSeconds() + (clip.getDurationSeconds() / clip.getPlaybackSpeed());
-            clipIdx++;
         }
-        writer.close();
+
+        if (clipIdx == 0) {
+            return null;
+        }
 
         File masterFile = new File(tempDir, prefix + "_master.mp4");
-        config.getCallback().onLog("  📎 Concatenating " + clipIdx + " segment(s) for " + prefix.toUpperCase());
+        log(config, "  📎 Concatenating " + clipIdx + " segment(s) for " + prefix.toUpperCase());
         List<String> cmd = buildConcatCmd(concatList, masterFile);
-        runProcess(cmd, config);
+        runProcess(cmd, config, handle);
         return masterFile;
     }
 
@@ -317,38 +414,44 @@ public class Exporter {
     // Audio tracks now produce .mp4 with the thumbnail image as video so the
     // thumbnail shows in the final output whenever only audio is playing.
     private static File processAudioTrack(MainWorkhorse.TimelineTrack track, File tempDir,
-                                          String prefix, ExportConfig config, File audioThumbnail) throws Exception {
-        config.getCallback().onLog("\n── Processing Audio Track: " + prefix.toUpperCase() + " ──");
+                                          String prefix, ExportConfig config, File audioThumbnail, ExportHandle handle) throws Exception {
+        log(config, "\n── Processing Audio Track: " + prefix.toUpperCase() + " ──");
         List<MainWorkhorse.TimelineClip> clips = new ArrayList<>(track.getClips());
         clips.sort(Comparator.comparingDouble(c -> c.getStartSeconds()));
 
         File concatList = new File(tempDir, prefix + "_concat.txt");
-        PrintWriter writer = new PrintWriter(concatList);
-
         double currentTime = 0;
         int clipIdx = 0;
 
-        for (MainWorkhorse.TimelineClip clip : clips) {
-            if (clip.getStartSeconds() > currentTime + 0.001) {
-                double gapDuration = clip.getStartSeconds() - currentTime;
-                config.getCallback().onLog("  🔇 Generating " + String.format("%.2f", gapDuration) + "s thumbnail gap...");
-                File gapFile = generateAudioBackgroundVideo(tempDir, prefix + "_gap_" + clipIdx, gapDuration, config, audioThumbnail);
-                writer.println("file '" + gapFile.getAbsolutePath() + "'");
+        try (PrintWriter writer = new PrintWriter(concatList, StandardCharsets.UTF_8)) {
+            for (MainWorkhorse.TimelineClip clip : clips) {
+                handle.checkCancelled();
+                if (clip.getMediaItem() == null || clip.getMediaItem().getFile() == null) continue;
+                if (clip.getStartSeconds() > currentTime + 0.001) {
+                    double gapDuration = clip.getStartSeconds() - currentTime;
+                    log(config, "  🔇 Generating " + String.format(java.util.Locale.US, "%.2f", gapDuration) + "s thumbnail gap...");
+                    File gapFile = generateAudioBackgroundVideo(tempDir, prefix + "_gap_" + clipIdx, gapDuration, config, audioThumbnail, handle);
+                    writer.println("file '" + escapeConcatPath(gapFile.getAbsolutePath()) + "'");
+                }
+
+                log(config, "  🔊 Rendering audio: " + clip.getAliasName());
+                File processedClip = processAudioAsVideoClip(clip, tempDir, prefix + "_clip_" + clipIdx, config, audioThumbnail, handle);
+                writer.println("file '" + escapeConcatPath(processedClip.getAbsolutePath()) + "'");
+
+                double safeSpeed = Math.max(0.25, Math.min(4.0, clip.getPlaybackSpeed()));
+                currentTime = clip.getStartSeconds() + (clip.getDurationSeconds() / safeSpeed);
+                clipIdx++;
             }
-
-            config.getCallback().onLog("  🔊 Rendering audio: " + clip.getAliasName());
-            File processedClip = processAudioAsVideoClip(clip, tempDir, prefix + "_clip_" + clipIdx, config, audioThumbnail);
-            writer.println("file '" + processedClip.getAbsolutePath() + "'");
-
-            currentTime = clip.getStartSeconds() + (clip.getDurationSeconds() / clip.getPlaybackSpeed());
-            clipIdx++;
         }
-        writer.close();
+
+        if (clipIdx == 0) {
+            return null;
+        }
 
         File masterFile = new File(tempDir, prefix + "_master.mp4");
-        config.getCallback().onLog("  📎 Concatenating audio track segments...");
+        log(config, "  📎 Concatenating audio track segments...");
         List<String> cmd = buildConcatCmd(concatList, masterFile);
-        runProcess(cmd, config);
+        runProcess(cmd, config, handle);
         return masterFile;
     }
 
@@ -356,9 +459,9 @@ public class Exporter {
     // processPiPClip removed: V2 now uses processVideoClip to ensure identical padding to V1
 
     private static File processVideoClip(MainWorkhorse.TimelineClip clip, File tempDir,
-                                         String name, ExportConfig config) throws Exception {
+                                         String name, ExportConfig config, ExportHandle handle) throws Exception {
         File out = new File(tempDir, name + ".mp4");
-        double speed = clip.getPlaybackSpeed();
+        double speed = Math.max(0.25, Math.min(4.0, clip.getPlaybackSpeed()));
         String res = config.getResolution().replace("x", ":");
 
         // Probe once so we can build the correct filter_complex ("[0:a?]" is invalid inside filtergraphs)
@@ -366,17 +469,17 @@ public class Exporter {
 
         List<String> cmd = new ArrayList<>();
         cmd.add("ffmpeg"); cmd.add("-hide_banner"); cmd.add("-y");
-        cmd.add("-ss"); cmd.add(String.valueOf(clip.getMediaStartOffset()));
-        cmd.add("-t"); cmd.add(String.valueOf(clip.getDurationSeconds()));
+        cmd.add("-ss"); cmd.add(String.format(java.util.Locale.US, "%.3f", clip.getMediaStartOffset()));
+        cmd.add("-t"); cmd.add(String.format(java.util.Locale.US, "%.3f", clip.getDurationSeconds()));
         cmd.add("-i"); cmd.add(clip.getMediaItem().getFile().getAbsolutePath());
         // Always add a silent fallback as input [1] for clips without audio
         cmd.add("-f"); cmd.add("lavfi");
         cmd.add("-i"); cmd.add("anullsrc=r=48000:cl=stereo");
 
         String vFilter = "scale=" + res + ":force_original_aspect_ratio=decrease,pad=" + res + ":(ow-iw)/2:(oh-ih)/2,fps=" + config.getFramerate() + ",format=yuv420p";
-        if (speed != 1.0) vFilter += ",setpts=" + (1.0 / speed) + "*PTS";
+        if (speed != 1.0) vFilter += String.format(java.util.Locale.US, ",setpts=%.6f*PTS", 1.0 / speed);
 
-        String aFilter = "atempo=" + clampAtempo(speed) + ",aformat=sample_rates=48000:channel_layouts=stereo";
+        String aFilter = buildAtempoChain(speed) + ",aformat=sample_rates=48000:channel_layouts=stereo";
         // Use real audio if present, else fall back to silent anullsrc [1:a]
         String filterComplex = srcHasAudio
                 ? "[0:v]" + vFilter + "[v];[0:a]" + aFilter + "[a]"
@@ -387,16 +490,16 @@ public class Exporter {
         cmd.add("-map"); cmd.add("[a]");
         cmd.add("-c:v"); cmd.add(config.getVideoCodec());
         cmd.add("-b:v"); cmd.add(config.getVideoBitrate());
-        cmd.add("-preset"); cmd.add("fast");
+        addVideoPresetIfSupported(cmd, config.getVideoCodec());
         cmd.add("-c:a"); cmd.add("aac");
         cmd.add("-b:a"); cmd.add(config.getAudioBitrate());
         cmd.add(out.getAbsolutePath());
-        runProcess(cmd, config);
+        runProcess(cmd, config, handle);
         return out;
     }
 
     private static File processAudioAsVideoClip(MainWorkhorse.TimelineClip clip, File tempDir,
-                                                 String name, ExportConfig config, File thumbnail) throws Exception {
+                                                 String name, ExportConfig config, File thumbnail, ExportHandle handle) throws Exception {
         File out = new File(tempDir, name + ".mp4");
         String res = config.getResolution().replace("x", ":");
 
@@ -412,47 +515,30 @@ public class Exporter {
             cmd.add("-i"); cmd.add("color=c=#004455:s=" + config.getResolution() + ":r=" + config.getFramerate());
         }
         // Add actual audio
-        cmd.add("-ss"); cmd.add(String.valueOf(clip.getMediaStartOffset()));
-        cmd.add("-t"); cmd.add(String.valueOf(clip.getDurationSeconds()));
+        cmd.add("-ss"); cmd.add(String.format(java.util.Locale.US, "%.3f", clip.getMediaStartOffset()));
+        cmd.add("-t"); cmd.add(String.format(java.util.Locale.US, "%.3f", clip.getDurationSeconds()));
         cmd.add("-i"); cmd.add(clip.getMediaItem().getFile().getAbsolutePath());
 
         String vFilter = "scale=" + res + ":force_original_aspect_ratio=decrease,pad=" + res + ":(ow-iw)/2:(oh-ih)/2,fps=" + config.getFramerate() + ",format=yuv420p";
-        double speed = clip.getPlaybackSpeed();
-        String aFilter = "atempo=" + clampAtempo(speed) + ",aformat=sample_rates=48000:channel_layouts=stereo";
+        double speed = Math.max(0.25, Math.min(4.0, clip.getPlaybackSpeed()));
+        String aFilter = buildAtempoChain(speed) + ",aformat=sample_rates=48000:channel_layouts=stereo";
 
         cmd.add("-filter_complex"); cmd.add("[0:v]" + vFilter + "[v];[1:a]" + aFilter + "[a]");
         cmd.add("-map"); cmd.add("[v]");
         cmd.add("-map"); cmd.add("[a]");
-        cmd.add("-t"); cmd.add(String.valueOf(clip.getDurationSeconds()));
+        cmd.add("-t"); cmd.add(String.format(java.util.Locale.US, "%.3f", clip.getDurationSeconds() / speed));
         cmd.add("-c:v"); cmd.add(config.getVideoCodec());
         cmd.add("-b:v"); cmd.add(config.getVideoBitrate());
-        cmd.add("-preset"); cmd.add("fast");
+        addVideoPresetIfSupported(cmd, config.getVideoCodec());
         cmd.add("-c:a"); cmd.add("aac");
         cmd.add("-b:a"); cmd.add(config.getAudioBitrate());
         cmd.add(out.getAbsolutePath());
-        runProcess(cmd, config);
-        return out;
-    }
-
-    private static File processAudioClip(MainWorkhorse.TimelineClip clip, File tempDir,
-                                          String name, ExportConfig config) throws Exception {
-        File out = new File(tempDir, name + ".m4a");
-        double speed = clip.getPlaybackSpeed();
-        List<String> cmd = new ArrayList<>();
-        cmd.add("ffmpeg"); cmd.add("-hide_banner"); cmd.add("-y");
-        cmd.add("-ss"); cmd.add(String.valueOf(clip.getMediaStartOffset()));
-        cmd.add("-t"); cmd.add(String.valueOf(clip.getDurationSeconds()));
-        cmd.add("-i"); cmd.add(clip.getMediaItem().getFile().getAbsolutePath());
-        cmd.add("-filter:a"); cmd.add("atempo=" + clampAtempo(speed) + ",aformat=sample_rates=48000:channel_layouts=stereo");
-        cmd.add("-c:a"); cmd.add("aac");
-        cmd.add("-b:a"); cmd.add(config.getAudioBitrate());
-        cmd.add(out.getAbsolutePath());
-        runProcess(cmd, config);
+        runProcess(cmd, config, handle);
         return out;
     }
 
     // ─── Gap Generators ───────────────────────────────────────────────────────
-    private static File generateBlankVideo(File tempDir, String name, double duration, ExportConfig config) throws Exception {
+    private static File generateBlankVideo(File tempDir, String name, double duration, ExportConfig config, ExportHandle handle) throws Exception {
         File out = new File(tempDir, name + ".mp4");
         List<String> cmd = new ArrayList<>();
         cmd.add("ffmpeg"); cmd.add("-hide_banner"); cmd.add("-y");
@@ -460,32 +546,19 @@ public class Exporter {
         cmd.add("-i"); cmd.add("color=c=black:s=" + config.getResolution() + ":r=" + config.getFramerate());
         cmd.add("-f"); cmd.add("lavfi");
         cmd.add("-i"); cmd.add("anullsrc=r=48000:cl=stereo");
-        cmd.add("-t"); cmd.add(String.valueOf(duration));
+        cmd.add("-t"); cmd.add(String.format(java.util.Locale.US, "%.3f", duration));
         cmd.add("-c:v"); cmd.add(config.getVideoCodec());
-        cmd.add("-preset"); cmd.add("fast");
+        addVideoPresetIfSupported(cmd, config.getVideoCodec());
         cmd.add("-c:a"); cmd.add("aac");
         cmd.add(out.getAbsolutePath());
-        runProcess(cmd, config);
-        return out;
-    }
-
-    private static File generateSilence(File tempDir, String name, double duration, ExportConfig config) throws Exception {
-        File out = new File(tempDir, name + ".m4a");
-        List<String> cmd = new ArrayList<>();
-        cmd.add("ffmpeg"); cmd.add("-hide_banner"); cmd.add("-y");
-        cmd.add("-f"); cmd.add("lavfi");
-        cmd.add("-i"); cmd.add("anullsrc=r=48000:cl=stereo");
-        cmd.add("-t"); cmd.add(String.valueOf(duration));
-        cmd.add("-c:a"); cmd.add("aac");
-        cmd.add(out.getAbsolutePath());
-        runProcess(cmd, config);
+        runProcess(cmd, config, handle);
         return out;
     }
 
     /** Generates a video segment using the audio thumbnail image (or dark fallback) with silent audio.
      *  Used to fill gaps between clips on audio tracks so all segments are .mp4 for concat. */
     private static File generateAudioBackgroundVideo(File tempDir, String name, double duration,
-                                                     ExportConfig config, File thumbnail) throws Exception {
+                                                     ExportConfig config, File thumbnail, ExportHandle handle) throws Exception {
         File out = new File(tempDir, name + ".mp4");
         String res = config.getResolution().replace("x", ":");
         List<String> cmd = new ArrayList<>();
@@ -506,14 +579,14 @@ public class Exporter {
         cmd.add("[0:v]" + vFilter + "[v];[1:a]aformat=sample_rates=48000:channel_layouts=stereo[a]");
         cmd.add("-map"); cmd.add("[v]");
         cmd.add("-map"); cmd.add("[a]");
-        cmd.add("-t"); cmd.add(String.valueOf(duration));
+        cmd.add("-t"); cmd.add(String.format(java.util.Locale.US, "%.3f", duration));
         cmd.add("-c:v"); cmd.add(config.getVideoCodec());
         cmd.add("-b:v"); cmd.add(config.getVideoBitrate());
-        cmd.add("-preset"); cmd.add("fast");
+        addVideoPresetIfSupported(cmd, config.getVideoCodec());
         cmd.add("-c:a"); cmd.add("aac");
         cmd.add("-b:a"); cmd.add(config.getAudioBitrate());
         cmd.add(out.getAbsolutePath());
-        runProcess(cmd, config);
+        runProcess(cmd, config, handle);
         return out;
     }
 
@@ -532,6 +605,7 @@ public class Exporter {
 
     /** Returns true if the given file contains at least one audio stream. */
     private static boolean hasAudioStream(File file) {
+        Process p = null;
         try {
             ProcessBuilder pb = new ProcessBuilder(
                 "ffprobe", "-hide_banner", "-loglevel", "error",
@@ -541,11 +615,20 @@ public class Exporter {
                 file.getAbsolutePath()
             );
             pb.redirectErrorStream(true);
-            Process p = pb.start();
-            String output = new String(p.getInputStream().readAllBytes()).trim();
-            p.waitFor();
+            p = pb.start();
+            String output;
+            try (java.io.InputStream is = p.getInputStream()) {
+                output = new String(is.readAllBytes(), StandardCharsets.UTF_8).trim();
+            }
+            if (!p.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                return false;
+            }
             return !output.isEmpty();
         } catch (Exception e) {
+            if (p != null && p.isAlive()) {
+                p.destroyForcibly();
+            }
             return false; // assume no audio if probe fails
         }
     }
@@ -558,33 +641,96 @@ public class Exporter {
         return false;
     }
 
-    private static double clampAtempo(double speed) {
-        // atempo only accepts 0.5–100.0; chain filters for extremes
-        return Math.max(0.5, Math.min(100.0, speed));
+    /**
+     * Builds a chained FFmpeg {@code atempo} filter expression covering {@code [0.25, 4.0]}.
+     * Why: FFmpeg's {@code atempo} filter rejects values below {@code 0.5} (and older builds
+     * cap at {@code 2.0}), so extreme speeds must be factored into sequential stages to keep
+     * audio duration synchronized with {@code setpts}.
+     */
+    static String buildAtempoChain(double speed) {
+        double remaining = Math.max(0.25, Math.min(4.0, speed));
+        StringBuilder chain = new StringBuilder();
+        while (remaining < 0.5) {
+            if (chain.length() > 0) chain.append(",");
+            chain.append("atempo=0.5");
+            remaining /= 0.5;
+        }
+        while (remaining > 2.0) {
+            if (chain.length() > 0) chain.append(",");
+            chain.append("atempo=2.0");
+            remaining /= 2.0;
+        }
+        if (chain.length() > 0) chain.append(",");
+        chain.append(String.format(java.util.Locale.US, "atempo=%.4f", remaining));
+        return chain.toString();
     }
 
-    private static File getAudioThumbnailPath() {
-        try {
-            File hardcoded = new File("/home/domino/NetBeansProjects/Mediatar/src/main/resources/com/nicch/mediatar/audio_thumbnail.png");
-            if (hardcoded.exists()) {
-                return hardcoded;
+    static void addVideoPresetIfSupported(List<String> cmd, String videoCodec) {
+        if ("libx264".equals(videoCodec) || "libx265".equals(videoCodec)) {
+            cmd.add("-preset");
+            cmd.add("fast");
+        }
+    }
+
+    /**
+     * Converts inspector pixel offsets (measured against a 640x360 half-span) into a
+     * resolution-independent FFmpeg overlay expression so PiP alignment stays consistent
+     * across 720p, 1080p, 2K, and 4K outputs.
+     */
+    static String buildOverlayAxisExpr(char canvasDim, char overlayDim, double posOffset, double referenceHalfSpan) {
+        double normalized = posOffset / referenceHalfSpan;
+        return String.format(java.util.Locale.US, "(%c/2)+(%.4f*%c/2)-(%c/2)", canvasDim, normalized, canvasDim, overlayDim);
+    }
+
+    static String sanitizeHexColor(String color) {
+        if (color != null && ExportConfig.HEX_COLOR_PATTERN.matcher(color.trim()).matches()) {
+            return "0x" + color.trim().substring(1);
+        }
+        return "0xffffff";
+    }
+
+    static String escapeFilterPath(String path) {
+        if (path == null) return "";
+        return path.replace("\\", "/")
+                   .replace(":", "\\:")
+                   .replace("'", "\\'")
+                   .replace("[", "\\[")
+                   .replace("]", "\\]")
+                   .replace(",", "\\,")
+                   .replace(";", "\\;");
+    }
+
+    static String escapeConcatPath(String path) {
+        if (path == null) return "";
+        return path.replace("'", "'\\''");
+    }
+
+    private static void log(ExportConfig config, String message) {
+        if (config != null && config.getCallback() != null) {
+            config.getCallback().onLog(message);
+        }
+    }
+
+    private static void deleteRecursively(File target) {
+        if (target == null || !target.exists()) return;
+        File[] children = target.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                deleteRecursively(child);
             }
-            java.io.InputStream is = Exporter.class.getResourceAsStream("/com/nicch/mediatar/audio_thumbnail.png");
+        }
+        target.delete();
+    }
+
+    private static File getAudioThumbnailPath(File tempDir) {
+        try (java.io.InputStream is = Exporter.class.getResourceAsStream("/com/nicch/mediatar/audio_thumbnail.png")) {
             if (is != null) {
-                File temp = File.createTempFile("audio_thumbnail", ".png");
-                temp.deleteOnExit();
-                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(temp)) {
-                    byte[] buffer = new byte[1024];
-                    int bytesRead;
-                    while ((bytesRead = is.read(buffer)) != -1) {
-                        fos.write(buffer, 0, bytesRead);
-                    }
-                }
-                is.close();
-                return temp;
+                File out = new File(tempDir, "audio_thumbnail.png");
+                Files.copy(is, out.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                return out;
             }
-        } catch (Exception ignored) {
-            ignored.printStackTrace();
+        } catch (Exception e) {
+            e.printStackTrace();
         }
         return null;
     }
@@ -604,20 +750,24 @@ public class Exporter {
         // Try fc-match as last resort
         try {
             Process p = new ProcessBuilder("fc-match", "--format=%{file}", "sans").start();
-            String result = new String(p.getInputStream().readAllBytes()).trim();
-            p.waitFor();
-            if (!result.isEmpty() && new File(result).exists()) return result;
+            try (java.io.InputStream is = p.getInputStream()) {
+                String result = new String(is.readAllBytes(), StandardCharsets.UTF_8).trim();
+                p.waitFor();
+                if (!result.isEmpty() && new File(result).exists()) return result;
+            }
         } catch (Exception ignored) {}
         return null;
     }
 
-    private static void runProcess(List<String> cmd, ExportConfig config) throws Exception {
-        config.getCallback().onLog("> " + String.join(" ", cmd));
+    private static void runProcess(List<String> cmd, ExportConfig config, ExportHandle handle) throws Exception {
+        handle.checkCancelled();
+        log(config, "> " + String.join(" ", cmd));
         ProcessBuilder pb = new ProcessBuilder(cmd);
         pb.redirectErrorStream(true);
         Process p = pb.start();
+        handle.setActiveProcess(p);
 
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
             String line;
             long lastUpdate = System.currentTimeMillis();
             StringBuilder lastFrame = new StringBuilder();
@@ -627,20 +777,25 @@ public class Exporter {
                     // Throttle frame progress to every 500ms to prevent UI lockup
                     lastFrame = new StringBuilder(line);
                     if (now - lastUpdate > 500) {
-                        config.getCallback().onLog("  " + lastFrame);
+                        log(config, "  " + lastFrame);
                         lastUpdate = now;
                     }
                 } else {
-                    config.getCallback().onLog(line);
+                    log(config, line);
                 }
             }
             // Always log the last frame update
-            if (lastFrame.length() > 0) config.getCallback().onLog("  " + lastFrame);
-        }
-
-        int exitCode = p.waitFor();
-        if (exitCode != 0) {
-            throw new Exception("ffmpeg process exited with code " + exitCode + ". Check the log above.");
+            if (lastFrame.length() > 0) log(config, "  " + lastFrame);
+            int exitCode = p.waitFor();
+            handle.checkCancelled();
+            if (exitCode != 0) {
+                throw new Exception("ffmpeg process exited with code " + exitCode + ". Check the log above.");
+            }
+        } finally {
+            handle.clearActiveProcess(p);
+            if (p.isAlive()) {
+                p.destroyForcibly();
+            }
         }
     }
 }

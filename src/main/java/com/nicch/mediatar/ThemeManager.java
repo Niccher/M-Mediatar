@@ -1,13 +1,4 @@
-/*
- * Click nbfs://nbhost/SystemFileSystem/Templates/Licenses/license-default.txt to change this license
- * Click nbfs://nbhost/SystemFileSystem/Templates/Classes/Class.java to edit this template
- */
 package com.nicch.mediatar;
-
-/**
- *
- * @author domino
- */
 
 import javafx.scene.Parent;
 import javafx.scene.Scene;
@@ -27,8 +18,12 @@ import java.util.function.Consumer;
 public class ThemeManager {
     public enum Theme { SOLARIZED, DARK, LIGHT }
     
-    public static Theme currentTheme = loadSavedTheme();
+    private static Theme currentTheme = loadSavedTheme();
     private static final List<Consumer<Theme>> themeListeners = new ArrayList<>();
+
+    public static Theme getCurrentTheme() {
+        return currentTheme;
+    }
 
     private static Theme loadSavedTheme() {
         try {

@@ -31,11 +31,11 @@ flowchart TB
 | Threat Category | Potential Attack Vector | Impact | Mitigations in Codebase |
 |---|---|---|---|
 | **Spoofing** | Untrusted project file pretending to be authored by another user. | Low (desktop app). | Projects store local paths; no user credentials or digital signatures are claimed. |
-| **Tampering** | Modification of `.mediatar` ciphertext to alter clip properties or inject malicious file paths. | Medium: Application could load unintended local files. | `ProjectSerializer` uses AES-128 encryption. Corrupted XML throws `SAXParseException` on parse. |
+| **Tampering** | Modification of `.mediatar` ciphertext to alter clip properties or inject malicious file paths/XXE payloads. | Medium: Application could load unintended local files or malformed filters. | `ProjectSerializer` writes versioned `v2` `AES/GCM/NoPadding` with a per-user 256-bit key, random 12-byte IV, header AAD, and atomic saves (tampering throws `AEADBadTagException`). XML parsing disables `DOCTYPE`, external entities, and XInclude (`FEATURE_SECURE_PROCESSING`). |
 | **Repudiation** | Denying an export operation occurred. | Non-applicable: Local single-user desktop software. | N/A |
-| **Information Disclosure** | Intermediate video frames and audio clips stored in world-readable `/tmp`. | Medium: Sensitive video frames accessible to other users on shared Linux machines. | `Files.createTempDirectory()` creates directory with default POSIX permissions (`0700` restricted to owning user). |
-| **Denial of Service** | Malformed media files causing FFmpeg or JavaFX Media decoder to hang, consume 100% CPU, or exhaust `/tmp`. | High: Desktop freeze, disk space exhaustion. | Subprocesses run asynchronously with manual cancellation hooks (`destroyForcibly()`); disk errors caught gracefully. |
-| **Elevation of Privilege** | Command injection via crafted file names or text overlays containing shell metacharacters. | Critical: Arbitrary code execution under user account. | **Mitigated:** All external processes are invoked via `java.lang.ProcessBuilder` using explicit `List<String>` argument vectors, bypassing the system shell (`/bin/sh`). |
+| **Information Disclosure** | Intermediate video frames and audio clips stored in world-readable `/tmp`. | Medium: Sensitive video frames accessible to other users on shared Linux machines. | `Files.createTempDirectory()` creates directory with `0700` permissions; `Exporter` deletes temp directories recursively in a `finally` block on success, failure, or cancellation. |
+| **Denial of Service** | Malformed media files causing FFmpeg or JavaFX Media decoder to hang, consume 100% CPU, or exhaust `/tmp`. | High: Desktop freeze, disk space exhaustion. | Subprocesses run asynchronously with `ExportHandle.cancel()` (`destroyForcibly()`), probe watchdog timeouts (10s/30s), a 5 MB waveform cap, and discarded stdout/stderr on import transcodes to prevent pipe deadlocks. |
+| **Elevation of Privilege** | Command, filtergraph, concat, or path-traversal injection via crafted file names, bitrates, or text overlays. | Critical: Arbitrary code execution or file overwrite under user account. | **Mitigated:** All external processes use `ProcessBuilder` argument vectors (no `/bin/sh`); `ExportConfig.validate()` enforces strict allowlists/regexes; `Exporter` escapes filter paths, concat paths, and validates hex colors; `ExportDialogController.resolveSafeDestinationFile()` blocks path traversal. |
 
 ---
 
@@ -63,11 +63,11 @@ Because arguments are passed directly to the `execve` syscall:
 
 ---
 
-## Static AES Key Implications
+## Authenticated Project Encryption (`v2` AES-256-GCM)
 
-`ProjectSerializer.java` uses a hardcoded 128-bit key (`MediatarKeySec26`) with `AES/ECB/PKCS5Padding`:
-- **Purpose:** Obfuscates project structure and prevents casual tampering of `.mediatar` files.
-- **Limitation:** Because the key is embedded in compiled bytecode, it does not protect confidential video projects against determined attackers with access to the project file.
-- **Future Hardening:** Future releases will support user-provided passphrases with PBKDF2/AES-GCM encryption for zero-knowledge project secrecy.
+`ProjectSerializer.java` encrypts saved `.mediatar` projects using a versioned `v2` binary format (`"MDTR"` magic + `0x02` version + 12-byte random GCM IV + `AES/GCM/NoPadding` ciphertext with 128-bit authentication tag and header AAD):
+- **Key Management:** A 256-bit random key is generated per user via `SecureRandom` and persisted in `WorkspaceStorage` (`java.util.prefs.Preferences`).
+- **Integrity & Atomicity:** Any byte modification fails GCM tag verification (`AEADBadTagException`). Writes go to a sibling `.tmp` file and atomically replace the target file.
+- **Legacy Migration:** Pre-`v2` AES-ECB `.mediatar` files remain readable via a read-only legacy fallback and are transparently upgraded to `v2` on next save.
 
 For security coding standards and sanitization practices, see [Engineering Security](../engineering/security.md).

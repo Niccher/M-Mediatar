@@ -13,7 +13,7 @@ Software engineers: see [docs/README.md](docs/README.md).
 |---|---|---|
 | Main Workspace | Desktop window launches on startup | 5-track canvas timeline, media pool, playback controls |
 | Video Preview | Centered preview pane | Real-time JavaFX MediaView with V1 main and V2 PiP |
-| Live VU Meter | Bottom transport bar | 16-band audio spectrum levels during playback |
+| Live VU Meter | Right Inspector panel | 16-band audio spectrum levels during playback |
 | Export Dialog | File → Export Video or `Ctrl+E` | Configurable resolution, framerate, codecs, and container formats |
 
 ## Prerequisites
@@ -37,12 +37,25 @@ sudo pacman -S jdk11-openjdk maven ffmpeg gstreamer gst-plugins-base gst-plugins
 
 ## Setup and Run
 
+### Option A: Download Pre-built Linux Binaries (Recommended)
+
+Download the latest release from [GitHub Releases](https://github.com/Niccher/M-Mediatar/releases) (`.run` single-file cross-distro executable, `.deb` for Debian/Ubuntu, `.rpm` for Fedora/RHEL/openSUSE, and `SHA256SUMS`):
+
+```bash
+# Verify checksum and launch the portable executable
+sha256sum -c SHA256SUMS --ignore-missing
+chmod +x Mediatar-*-linux-x86_64.run
+./Mediatar-*-linux-x86_64.run
+```
+
+### Option B: Build and Run from Source
+
 Numbered, copy-pasteable steps to launch from terminal:
 
 1. Clone repository:
    ```bash
-   git clone https://github.com/niccher/Mediatar.git
-   cd Mediatar
+   git clone https://github.com/Niccher/M-Mediatar.git
+   cd M-Mediatar
    ```
 2. Build the project:
    ```bash
@@ -52,25 +65,21 @@ Numbered, copy-pasteable steps to launch from terminal:
    ```bash
    mvn javafx:run
    ```
-4. Or package and execute the standalone JAR:
+4. Or build a single-file cross-distro Linux executable (or native `.deb`/`.rpm`):
    ```bash
-   mvn package
-   java --module-path /usr/share/openjfx/lib \
-        --add-modules javafx.controls,javafx.fxml,javafx.media \
-        -DGST_PLUGIN_PATH=/usr/lib/x86_64-linux-gnu/gstreamer-1.0 \
-        -Djava.library.path=/usr/lib/x86_64-linux-gnu/gstreamer-1.0 \
-        -cp target/Mediatar-1.0-SNAPSHOT.jar \
-        com.nicch.mediatar.App
+   ./scripts/build-binary.sh --portable   # dist/Mediatar-1.0.0-linux-x86_64.run
+   ./scripts/build-binary.sh --deb        # Debian/Ubuntu .deb installer
+   ./scripts/build-binary.sh --rpm        # Fedora/RHEL/openSUSE .rpm installer
    ```
 
 ## Configuration Users May Change
 
 | Parameter | Configuration Method | Default | Purpose |
 |---|---|---|---|
-| `GST_PLUGIN_PATH` | JVM option / environment | `/usr/lib/x86_64-linux-gnu/gstreamer-1.0` | Path to GStreamer 1.0 plugins |
+| `gst.plugin.path` / `GST_PLUGIN_PATH` | Maven property / JVM option | `/usr/lib/x86_64-linux-gnu/gstreamer-1.0` | Path to GStreamer 1.0 plugins |
 | `java.library.path` | JVM option | `/usr/lib/x86_64-linux-gnu/gstreamer-1.0` | Path to native GStreamer libraries |
-| Theme | View → Themes menu | Solarized | UI color theme (Solarized, Dark, Light) |
-| Export Destination | Export Dialog file chooser | `output.mp4` in user home | Rendered video output path |
+| Theme | View Themes menu | Solarized | UI color theme (Solarized, Dark, Light) |
+| Export Destination | Export Dialog directory chooser | `~/Videos/MMediatar/Exports` | Rendered output directory (`Final_Render.*`) |
 
 Full configuration reference: [docs/user/configuration.md](docs/user/configuration.md).
 

@@ -8,8 +8,15 @@ import javafx.scene.layout.BorderPane;
 import javafx.stage.DirectoryChooser;
 import javafx.stage.Stage;
 import java.io.File;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 
+/**
+ * FXML controller for the Advanced Export dialog ({@code export_dialog.fxml}).
+ * Validates output filenames and codec settings, streams live FFmpeg logs to the
+ * console pane, and supports cancelling active renders via {@link Exporter.ExportHandle}.
+ */
 public class ExportDialogController {
 
     @FXML private BorderPane rootPane;
@@ -31,8 +38,8 @@ public class ExportDialogController {
     private List<MainWorkhorse.TimelineTrack> tracks;
     private File selectedDirectory;
     private File lastRenderedFile;
-    private String detectedFileManager;
     private MainWorkhorse mainWorkhorse;
+    private Exporter.ExportHandle activeExportHandle;
 
     public void setMainWorkhorse(MainWorkhorse mainWorkhorse) {
         this.mainWorkhorse = mainWorkhorse;
@@ -55,10 +62,10 @@ public class ExportDialogController {
         ));
         cbBitrate.setValue("5000k");
 
-        cbVideoCodec.setItems(FXCollections.observableArrayList("libx264", "libx265", "vp9", "mpeg4", "copy"));
+        cbVideoCodec.setItems(FXCollections.observableArrayList("libx264", "libx265", "vp9", "mpeg4"));
         cbVideoCodec.setValue("libx264");
 
-        cbAudioCodec.setItems(FXCollections.observableArrayList("aac", "mp3", "flac", "libvorbis", "opus", "pcm_s16le", "copy"));
+        cbAudioCodec.setItems(FXCollections.observableArrayList("aac", "mp3", "flac", "libvorbis", "libopus", "pcm_s16le", "copy"));
         cbAudioCodec.setValue("aac");
 
         cbAudioBitrate.setItems(FXCollections.observableArrayList("64k", "96k", "128k", "192k", "256k", "320k"));
@@ -69,8 +76,6 @@ public class ExportDialogController {
         ));
         cbFormat.setValue(".mp4");
 
-        detectedFileManager = detectFileManager();
-
         // When format changes to audio-only, disable video settings and auto-select correct audio codec
         cbFormat.valueProperty().addListener((obs, oldVal, newVal) -> {
             boolean audioOnly = isAudioOnlyExt(newVal);
@@ -79,7 +84,7 @@ public class ExportDialogController {
             cbBitrate.setDisable(audioOnly);
             cbVideoCodec.setDisable(audioOnly);
 
-            // Force compatible audio codec for strict containers
+            // Force compatible codecs for strict containers
             if (".mp3".equals(newVal)) {
                 cbAudioCodec.setValue("mp3");
             } else if (".flac".equals(newVal)) {
@@ -88,6 +93,16 @@ public class ExportDialogController {
                 cbAudioCodec.setValue("libvorbis");
             } else if (".m4a".equals(newVal) || ".aac".equals(newVal)) {
                 cbAudioCodec.setValue("aac");
+            } else if (".webm".equals(newVal)) {
+                cbVideoCodec.setValue("vp9");
+                cbAudioCodec.setValue("libopus");
+            } else if (".mp4".equals(newVal) || ".mov".equals(newVal) || ".3gp".equals(newVal)) {
+                if ("vp9".equals(cbVideoCodec.getValue())) {
+                    cbVideoCodec.setValue("libx264");
+                }
+                if ("libvorbis".equals(cbAudioCodec.getValue()) || "libopus".equals(cbAudioCodec.getValue())) {
+                    cbAudioCodec.setValue("aac");
+                }
             }
         });
 
@@ -140,6 +155,12 @@ public class ExportDialogController {
 
     @FXML
     private void closeDialog() {
+        if (activeExportHandle != null && !activeExportHandle.isCancelled()) {
+            activeExportHandle.cancel();
+            appendLog("\n⚠ Cancellation requested by user...");
+            btnClose.setDisable(true);
+            return;
+        }
         ((Stage) btnClose.getScene().getWindow()).close();
     }
 
@@ -150,15 +171,67 @@ public class ExportDialogController {
         }
     }
 
+    /**
+     * Resolves and validates an output filename strictly inside {@code baseDir},
+     * rejecting path separators, parent directory traversal segments, and control characters.
+     */
+    static File resolveSafeDestinationFile(File baseDir, String rawFilename, String ext) {
+        if (baseDir == null) {
+            throw new IllegalArgumentException("Destination directory must not be null.");
+        }
+        if (ext == null || ext.trim().isEmpty()) {
+            throw new IllegalArgumentException("Container format must be selected.");
+        }
+        String filename = rawFilename == null ? "" : rawFilename.trim();
+        if (filename.isEmpty()) {
+            filename = "Final_Render";
+        }
+        if (filename.contains("/") || filename.contains("\\")) {
+            throw new IllegalArgumentException("Filename must not contain path separators: " + filename);
+        }
+        if (".".equals(filename) || "..".equals(filename)) {
+            throw new IllegalArgumentException("Invalid output filename: " + filename);
+        }
+        for (int i = 0; i < filename.length(); i++) {
+            if (filename.charAt(i) < 0x20 || filename.charAt(i) == 0x7F) {
+                throw new IllegalArgumentException("Filename contains invalid control characters.");
+            }
+        }
+        String extLower = ext.toLowerCase(Locale.ROOT);
+        if (filename.toLowerCase(Locale.ROOT).endsWith(extLower)) {
+            filename = filename.substring(0, filename.length() - ext.length());
+        }
+        if (filename.isEmpty() || ".".equals(filename) || "..".equals(filename)) {
+            throw new IllegalArgumentException("Invalid output filename.");
+        }
+        Path basePath = baseDir.toPath().toAbsolutePath().normalize();
+        Path resolved = basePath.resolve(filename + ext).normalize();
+        if (!resolved.startsWith(basePath) || !basePath.equals(resolved.getParent())) {
+            throw new IllegalArgumentException("Output path escapes selected directory.");
+        }
+        return resolved.toFile();
+    }
+
     @FXML
     private void startRender() {
-        if (selectedDirectory == null) {
-            showAlert("Error", "Please select a destination directory first.");
+        String missingTools = PlatformUtils.getMissingMediaToolsMessage();
+        if (missingTools != null) {
+            showAlert("FFmpeg Not Installed", missingTools);
+            return;
+        }
+        if (selectedDirectory == null || !selectedDirectory.isDirectory()) {
+            showAlert("Error", "Please select a valid destination directory first.");
             return;
         }
 
-        String filename = txtFilename.getText().trim();
-        if (filename.isEmpty()) filename = "Final_Render";
+        String ext = cbFormat.getValue();
+        File destFile;
+        try {
+            destFile = resolveSafeDestinationFile(selectedDirectory, txtFilename.getText(), ext);
+        } catch (IllegalArgumentException e) {
+            showAlert("Invalid Filename", e.getMessage());
+            return;
+        }
 
         String videoBitrate = cbBitrate.getValue() == null ? "5000k" : cbBitrate.getValue().trim();
         if (videoBitrate.matches("\\d+")) videoBitrate += "k";
@@ -166,12 +239,24 @@ public class ExportDialogController {
         String audioBitrate = cbAudioBitrate.getValue() == null ? "192k" : cbAudioBitrate.getValue().trim();
         if (audioBitrate.matches("\\d+")) audioBitrate += "k";
 
-        String ext = cbFormat.getValue();
-        if (filename.toLowerCase().endsWith(ext)) {
-            filename = filename.substring(0, filename.length() - ext.length());
+        // Parse resolution string to actual pixels
+        String resFull = cbResolution.getValue();
+        String resolution = (resFull != null && resFull.contains(" ")) ? resFull.split(" ")[0] : resFull;
+        Integer fpsObj = cbFramerate.getValue();
+        int framerate = fpsObj != null ? fpsObj : 30;
+
+        // Validate configuration before prompting for overwrite or mutating UI state
+        ExportConfig previewValidation = new ExportConfig(
+            resolution, framerate, videoBitrate, audioBitrate,
+            cbVideoCodec.getValue(), cbAudioCodec.getValue(), ext, destFile, null
+        );
+        try {
+            previewValidation.validate();
+        } catch (IllegalArgumentException e) {
+            showAlert("Invalid Export Settings", e.getMessage());
+            return;
         }
 
-        File destFile = new File(selectedDirectory, filename + ext);
         if (destFile.exists()) {
             Alert alert = new Alert(Alert.AlertType.CONFIRMATION, "File already exists. Overwrite?", ButtonType.YES, ButtonType.NO);
             ThemeManager.applyTheme(alert);
@@ -179,14 +264,12 @@ public class ExportDialogController {
             if (alert.getResult() != ButtonType.YES) return;
         }
 
-        // Parse resolution string to actual pixels
-        String resFull = cbResolution.getValue();
-        String resolution = resFull.contains(" ") ? resFull.split(" ")[0] : resFull;
-
         btnRender.setDisable(true);
-        btnClose.setDisable(true);
+        btnClose.setDisable(false);
+        btnClose.setText("Cancel Render");
         btnOpenFolder.setVisible(false);
         terminalOutput.clear();
+        lblRenderTime.setStyle("-fx-font-weight: bold; -fx-text-fill: #2ecc71;");
         lblRenderTime.setText("Rendering...");
         
         if (mainWorkhorse != null) {
@@ -196,7 +279,7 @@ public class ExportDialogController {
 
         appendLog("══════════════ MEDIATAR RENDER ENGINE ══════════════");
         appendLog("Destination  : " + destFile.getAbsolutePath());
-        appendLog("Resolution   : " + resolution + " @ " + cbFramerate.getValue() + "fps");
+        appendLog("Resolution   : " + resolution + " @ " + framerate + "fps");
         appendLog("Video Codec  : " + cbVideoCodec.getValue() + " | Bitrate: " + videoBitrate);
         appendLog("Audio Codec  : " + cbAudioCodec.getValue() + " | Bitrate: " + audioBitrate);
         appendLog("Container    : " + ext);
@@ -207,7 +290,7 @@ public class ExportDialogController {
 
         ExportConfig config = new ExportConfig(
             resolution,
-            cbFramerate.getValue(),
+            framerate,
             videoBitrate,
             audioBitrate,
             cbVideoCodec.getValue(),
@@ -218,9 +301,12 @@ public class ExportDialogController {
                 @Override public void onLog(String message) { appendLog(message); }
                 @Override public void onComplete(boolean success, File outputFile) {
                     Platform.runLater(() -> {
+                        boolean wasCancelled = activeExportHandle != null && activeExportHandle.isCancelled();
+                        activeExportHandle = null;
                         btnRender.setDisable(false);
                         btnClose.setDisable(false);
-                        if (mainWorkhorse != null) mainWorkhorse.setRenderStatus(false, true);
+                        btnClose.setText("Cancel");
+                        if (mainWorkhorse != null) mainWorkhorse.setRenderStatus(false, success);
                         if (success) {
                             long durationSec = (System.currentTimeMillis() - startTime) / 1000;
                             lblRenderTime.setText(String.format("⏱ Completed in %ds", durationSec));
@@ -233,6 +319,10 @@ public class ExportDialogController {
                             ThemeManager.applyTheme(a);
                             a.showAndWait();
                             if (a.getResult() == ButtonType.YES) openInFileManager(outputFile);
+                        } else if (wasCancelled) {
+                            lblRenderTime.setText("⚠ Cancelled");
+                            lblRenderTime.setStyle("-fx-font-weight: bold; -fx-text-fill: #e67e22;");
+                            appendLog("\n⚠ EXPORT CANCELLED.");
                         } else {
                             lblRenderTime.setText("❌ Failed");
                             lblRenderTime.setStyle("-fx-font-weight: bold; -fx-text-fill: #e74c3c;");
@@ -244,7 +334,7 @@ public class ExportDialogController {
             }
         );
 
-        Exporter.exportTimeline(tracks, config);
+        activeExportHandle = Exporter.exportTimeline(tracks, config);
     }
 
     private void appendLog(String msg) {
@@ -257,26 +347,10 @@ public class ExportDialogController {
         return e.endsWith(".mp3") || e.endsWith(".aac") || e.endsWith(".m4a") || e.endsWith(".flac") || e.endsWith(".ogg");
     }
 
-    private String detectFileManager() {
-        String[] managers = {"nautilus", "nemo", "dolphin", "krusader", "thunar", "pcmanfm", "xdg-open"};
-        for (String fm : managers) {
-            try {
-                Process p = Runtime.getRuntime().exec(new String[]{"which", fm});
-                if (p.waitFor() == 0) return fm;
-            } catch (Exception ignored) {}
-        }
-        return "xdg-open";
-    }
-
     private void openInFileManager(File file) {
         if (file == null) return;
-        String fm = detectFileManager();
         try {
-            if (fm.equals("nautilus") || fm.equals("nemo") || fm.equals("dolphin")) {
-                Runtime.getRuntime().exec(new String[]{fm, "--select", file.getAbsolutePath()});
-            } else {
-                Runtime.getRuntime().exec(new String[]{fm, file.getParentFile().getAbsolutePath()});
-            }
+            PlatformUtils.openInFileManager(file);
         } catch (Exception e) {
             showAlert("Error", "Could not open file manager: " + e.getMessage());
         }

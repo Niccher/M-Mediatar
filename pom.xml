@@ -5,13 +5,14 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>com.nicch</groupId>
     <artifactId>Mediatar</artifactId>
-    <version>1.0-SNAPSHOT</version>
+    <version>1.0.0</version>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.source>11</maven.compiler.source>
         <maven.compiler.target>11</maven.compiler.target>
         <javafx.version>22.0.1</javafx.version>
+        <gst.plugin.path>/usr/lib/x86_64-linux-gnu/gstreamer-1.0</gst.plugin.path>
     </properties>
 
     <dependencies>
@@ -30,6 +31,12 @@
             <artifactId>javafx-media</artifactId>
             <version>${javafx.version}</version>
         </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>5.10.2</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
@@ -43,16 +50,56 @@
                 </configuration>
             </plugin>
             <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.2.5</version>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <version>3.3.0</version>
+                <configuration>
+                    <archive>
+                        <manifest>
+                            <mainClass>com.nicch.mediatar.App</mainClass>
+                        </manifest>
+                    </archive>
+                </configuration>
+            </plugin>
+            <plugin>
                 <groupId>org.openjfx</groupId>
                 <artifactId>javafx-maven-plugin</artifactId>
                 <version>0.0.8</version>
                 <configuration>
                     <mainClass>com.nicch.mediatar.App</mainClass>
+                    <launcher>mediatar</launcher>
+                    <jlinkImageName>mediatar</jlinkImageName>
                     <options>
-                        <option>-DGST_PLUGIN_PATH=/usr/lib/x86_64-linux-gnu/gstreamer-1.0</option>
-                        <option>-Djava.library.path=/usr/lib/x86_64-linux-gnu/gstreamer-1.0</option>
+                        <option>-DGST_PLUGIN_PATH=${gst.plugin.path}</option>
+                        <option>-Djava.library.path=${gst.plugin.path}</option>
                     </options>
                 </configuration>
+                <executions>
+                    <execution>
+                        <id>ide-debug</id>
+                        <configuration>
+                            <options>
+                                <option>-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=localhost:8000</option>
+                                <option>-DGST_PLUGIN_PATH=${gst.plugin.path}</option>
+                                <option>-Djava.library.path=${gst.plugin.path}</option>
+                            </options>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>ide-profile</id>
+                        <configuration>
+                            <options>
+                                <option>-DGST_PLUGIN_PATH=${gst.plugin.path}</option>
+                                <option>-Djava.library.path=${gst.plugin.path}</option>
+                            </options>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

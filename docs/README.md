@@ -18,7 +18,7 @@ If you are an operator or end-user who simply wants to run the application, star
 | **Deep dive into the JavaFX / JVM desktop engine** | [services/jvm.md](services/jvm.md) |
 | **Configure a local IDE (NetBeans, IntelliJ, VS Code)** | [engineering/local-development.md](engineering/local-development.md) |
 | **Follow step-by-step recipes to modify code** | [engineering/making-changes.md](engineering/making-changes.md) |
-| **Inspect AES-128 encryption & XML persistence** | [engineering/database.md](engineering/database.md) |
+| **Inspect AES-256-GCM encryption & XML persistence** | [engineering/database.md](engineering/database.md) |
 | **Execute unit, headless, and media loader tests** | [engineering/testing.md](engineering/testing.md) |
 | **Understand CI quality gates & doc verification** | [engineering/ci.md](engineering/ci.md) |
 | **Review code style & Git contribution workflow** | [engineering/contributing.md](engineering/contributing.md) |
@@ -36,9 +36,10 @@ Mediatar/
 ├── pom.xml                     # Maven project descriptor (Java 11, JavaFX 22.0.1)
 ├── module-info.java            # Java Platform Module System (JPMS) descriptor
 ├── nbactions.xml               # NetBeans custom runner & GStreamer properties
-├── TestMedia.java              # Standalone verification test for JavaFX Media
 ├── mkdocs.yml                  # Material for MkDocs portal configuration
 ├── scripts/
+│   ├── build-binary.sh         # Builds portable .run, app-image, .deb, or .rpm packages
+│   ├── install-desktop-launcher.sh # Installs Linux desktop icons & .desktop launcher
 │   └── lint-docs.py            # Quality linter for project documentation
 ├── src/
 │   └── main/
@@ -50,8 +51,10 @@ Mediatar/
 │       │   ├── Exporter.java               # Multi-pass FFmpeg rendering pipeline orchestrator
 │       │   ├── ExportConfig.java           # Export parameter transfer object & callback definition
 │       │   ├── ExportDialogController.java # FXML dialog controller for render options
-│       │   ├── ProjectSerializer.java      # AES-128 encrypted XML persistence (.mediatar)
-│       │   └── ThemeManager.java           # Centralized CSS theme switcher
+│       │   ├── PlatformUtils.java          # Cached OS command & file manager integration helpers
+│       │   ├── ProjectSerializer.java      # AES-256-GCM encrypted XML persistence (.mediatar)
+│       │   ├── ThemeManager.java           # Centralized CSS theme switcher
+│       │   └── WorkspaceStorage.java       # Persistent user directories, theme & encryption key
 │       └── resources/com/nicch/mediatar/
 │           ├── mainworkhorse.fxml          # Primary UI view tree
 │           ├── export_dialog.fxml          # Export dialog view tree

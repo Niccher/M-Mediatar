@@ -45,7 +45,7 @@ flowchart TB
 
         subgraph CoreEngine [Core Desktop Engine]
             Preview[Preview Subsystem\nMediaView x2 V1 & V2 PiP, 16-band VU]
-            Serializer[ProjectSerializer.java\nAES-128 Encrypted XML Persistence]
+            Serializer[ProjectSerializer.java\nAES-256-GCM Encrypted XML Persistence]
             ExportBridge[Exporter.java & ExportConfig.java\nFiltergraph construction & subprocess runner]
         end
     end
@@ -64,7 +64,7 @@ flowchart TB
     Workhorse --> ExportBridge
     
     Preview -->|Decoder binding| GST
-    Serializer -->|AES-128 read/write| DISK
+    Serializer -->|AES-256-GCM read/write| DISK
     ExportBridge -->|ProcessBuilder CLI invocation| FFMPEG
     FFMPEG -->|Temporary clips & final encode| DISK
 ```
@@ -80,7 +80,7 @@ flowchart TB
 | **Timeline Canvas** | `TimelinePane.java` | Custom `Canvas` widget drawing 5 tracks (T1, V1, V2, A1, A2), clips, selection borders, playhead, snapping lines, waveforms | Direct double-buffered 2D canvas drawing |
 | **Preview & VU Meter** | `MainWorkhorse.java`, `TimelinePane.java` | Two stacked `MediaView` elements (V1 primary, V2 picture-in-picture) and 16-band `AudioSpectrumListener` | JavaFX `MediaPlayer` callbacks |
 | **Rendering Pipeline** | `Exporter.java`, `ExportConfig.java` | Translates timeline track state into complex FFmpeg command lines (gap filling, concat, amix, overlay, drawtext) | Standard I/O stream redirection via `ProcessBuilder` |
-| **Project Persistence** | `ProjectSerializer.java` | Serializes tracks, clips, speeds, and overlays into AES-128 encrypted XML files (`.mediatar`) | In-memory DOM parser (`javax.xml`) and `Cipher` |
+| **Project Persistence** | `ProjectSerializer.java` | Serializes tracks, clips, speeds, and overlays into AES-256-GCM encrypted XML files (`.mediatar`) | In-memory XXE-hardened DOM parser (`javax.xml`) and `Cipher` |
 | **Theming** | `ThemeManager.java` | Controls unified color palette across workspace and dialogs | Dynamic JavaFX inline CSS injection |
 
 ---
