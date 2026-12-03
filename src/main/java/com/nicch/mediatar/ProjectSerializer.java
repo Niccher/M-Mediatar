@@ -123,7 +123,7 @@ public class ProjectSerializer {
     }
 
     private static byte[] decryptLegacyV1(byte[] ciphertext) throws Exception {
-        System.err.println("[ProjectSerializer] Loading legacy v1 AES-ECB project; re-save to upgrade to AES-GCM.");
+        AppLog.warn("PROJ", "Loading legacy v1 AES-ECB project; re-save to upgrade to AES-GCM.");
         SecretKeySpec secretKey = new SecretKeySpec(LEGACY_V1_KEY_BYTES, "AES");
         Cipher cipher = Cipher.getInstance("AES/ECB/PKCS5Padding");
         cipher.init(Cipher.DECRYPT_MODE, secretKey);

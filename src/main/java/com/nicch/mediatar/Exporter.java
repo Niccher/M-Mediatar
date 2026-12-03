@@ -78,6 +78,8 @@ public class Exporter {
 
                 tempDir = Files.createTempDirectory("mediatar_export").toFile();
                 File audioThumbnail = getAudioThumbnailPath(tempDir);
+                AppLog.info("RENDER", "Starting export -> " + config.getDestinationFile().getName()
+                        + " (" + config.getResolution() + " @ " + config.getFramerate() + "fps)");
 
                 boolean audioOnlyOutput = config.isAudioOnlyFormat();
                 File v1Master = null;
@@ -216,6 +218,7 @@ public class Exporter {
                 long endTime = System.currentTimeMillis();
                 long durationSec = (endTime - startTime) / 1000;
                 log(config, String.format("\n✅ Export completed successfully in %d seconds.", durationSec));
+                AppLog.info("RENDER", "Output saved -> " + config.getDestinationFile().getAbsolutePath());
 
                 if (config.getCallback() != null) {
                     config.getCallback().onComplete(true, config.getDestinationFile());
@@ -223,8 +226,10 @@ public class Exporter {
 
             } catch (Exception e) {
                 if (!handle.isCancelled()) {
-                    e.printStackTrace();
-                    log(config, "🔴 ERROR: " + e.getMessage());
+                    AppLog.error("RENDER", "Export failed", e);
+                    if (config != null && config.getCallback() != null) {
+                        config.getCallback().onLog("🔴 ERROR: " + e.getMessage());
+                    }
                 } else {
                     log(config, "⚠ Export cancelled.");
                 }
@@ -709,6 +714,18 @@ public class Exporter {
         if (config != null && config.getCallback() != null) {
             config.getCallback().onLog(message);
         }
+        if (message != null && !message.isBlank()) {
+            AppLog.info("RENDER", message.trim());
+        }
+    }
+
+    private static void logRaw(ExportConfig config, String message) {
+        if (config != null && config.getCallback() != null) {
+            config.getCallback().onLog(message);
+        }
+        if (message != null && !message.isBlank()) {
+            AppLog.debug("FFMPEG", message.trim());
+        }
     }
 
     private static void deleteRecursively(File target) {
@@ -730,7 +747,7 @@ public class Exporter {
                 return out;
             }
         } catch (Exception e) {
-            e.printStackTrace();
+            AppLog.error("RENDER", "Failed to extract audio thumbnail", e);
         }
         return null;
     }
@@ -761,7 +778,7 @@ public class Exporter {
 
     private static void runProcess(List<String> cmd, ExportConfig config, ExportHandle handle) throws Exception {
         handle.checkCancelled();
-        log(config, "> " + String.join(" ", cmd));
+        logRaw(config, "> " + String.join(" ", cmd));
         ProcessBuilder pb = new ProcessBuilder(cmd);
         pb.redirectErrorStream(true);
         Process p = pb.start();
@@ -777,15 +794,15 @@ public class Exporter {
                     // Throttle frame progress to every 500ms to prevent UI lockup
                     lastFrame = new StringBuilder(line);
                     if (now - lastUpdate > 500) {
-                        log(config, "  " + lastFrame);
+                        logRaw(config, "  " + lastFrame);
                         lastUpdate = now;
                     }
                 } else {
-                    log(config, line);
+                    logRaw(config, line);
                 }
             }
             // Always log the last frame update
-            if (lastFrame.length() > 0) log(config, "  " + lastFrame);
+            if (lastFrame.length() > 0) logRaw(config, "  " + lastFrame);
             int exitCode = p.waitFor();
             handle.checkCancelled();
             if (exitCode != 0) {

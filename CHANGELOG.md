@@ -7,8 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-03
+
 ### Added
+- Zero-dependency `AppLog` activity logger printing concise, timestamped terminal updates (`[APP]`, `[MEDIA]`, `[PROJ]`, `[RENDER]`) while routing full Java stack traces and raw FFmpeg diagnostics quietly to `~/.local/state/mediatar/mediatar.log` (`--debug` / `MEDIATAR_DEBUG=1` for verbose terminal output).
+- Automatic Linux desktop menu & dock icon integration for `.deb`/`.rpm` (`--linux-shortcut`, `--linux-menu-group "AudioVideo;Video;"`) and the portable `.run` executable (auto-installs hicolor PNG/SVG icons and `mediatar.desktop` with `StartupWMClass=Mediatar`, plus `--install-desktop`, `--uninstall-desktop`, and `--no-desktop-install` flags).
 - Repository community and governance files (`LICENSE`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `.gitattributes`, `.editorconfig`).
+
+### Changed
+- Eliminated noisy `Picked up JAVA_TOOL_OPTIONS` messages by reading `GST_PLUGIN_PATH` directly in `App.java`.
+- Added version-gated JDK 24+ runtime flags (`--enable-native-access`, `--sun-misc-unsafe-memory-access=allow`) in `scripts/build-binary.sh` to silence JavaFX 22 startup warnings.
+- Replaced all raw `e.printStackTrace()` calls across the codebase with structured `AppLog.error(...)` reporting.
 
 ## [1.0.0] - 2026-12-01
 
@@ -34,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Timeline audio waveform visualizer.
 - Project save/load with AES-128 binary encryption (schema v1.0).
 
-[Unreleased]: https://github.com/Niccher/M-Mediatar/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/Niccher/M-Mediatar/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/Niccher/M-Mediatar/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Niccher/M-Mediatar/compare/beta-1...v1.0.0
 [beta-1]: https://github.com/Niccher/M-Mediatar/releases/tag/beta-1

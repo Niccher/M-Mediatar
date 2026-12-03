@@ -45,13 +45,14 @@ public class MMediatar extends Application {
                 if (controller != null && !controller.confirmExitIfUnsaved()) {
                     event.consume();
                 } else if (controller != null) {
+                    AppLog.info("APP", "Shutting down MMediatar...");
                     controller.shutdownResources();
                 }
             });
             stage.show();
+            AppLog.info("APP", "Workspace ready (log file: " + AppLog.getLogFilePath() + ")");
         } catch (IOException e) {
-            e.printStackTrace();
-            System.err.println("Workspace layout launch failed: " + e.getMessage());
+            AppLog.error("APP", "Workspace layout launch failed", e);
             Platform.exit();
         }
     }

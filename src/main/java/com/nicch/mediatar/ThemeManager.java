@@ -48,7 +48,7 @@ public class ThemeManager {
             try {
                 listener.accept(theme);
             } catch (Exception e) {
-                e.printStackTrace();
+                AppLog.error("UI", "Failed to apply theme listener for " + theme.name(), e);
             }
         }
     }

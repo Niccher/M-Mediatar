@@ -34,7 +34,9 @@ fi
 # Detect java binary and resolve runnable launcher (prefer single-file portable binary, then jpackage/jlink)
 JAVA_BIN="$(command -v java || echo "/usr/bin/java")"
 ARCH="$(uname -m)"
-PORTABLE_BIN="${PROJECT_ROOT}/dist/Mediatar-1.0.0-linux-${ARCH}.run"
+APP_VERSION="$(sed -n 's|.*<version>\([^<]*\)</version>.*|\1|p' "${PROJECT_ROOT}/pom.xml" | head -n 1 | sed 's/-SNAPSHOT$//')"
+APP_VERSION="${APP_VERSION:-1.0.0}"
+PORTABLE_BIN="${PROJECT_ROOT}/dist/Mediatar-${APP_VERSION}-linux-${ARCH}.run"
 APP_IMAGE_BIN="${PROJECT_ROOT}/dist/Mediatar/bin/Mediatar"
 JLINK_BIN="${PROJECT_ROOT}/target/mediatar/bin/mediatar"
 JAR_PATH="${PROJECT_ROOT}/target/Mediatar-1.0-SNAPSHOT.jar"
@@ -68,7 +70,7 @@ Icon=mediatar
 Terminal=false
 Categories=AudioVideo;Video;AudioVideoEditing;
 StartupNotify=true
-StartupWMClass=com-nicch-mediatar-MMediatar
+StartupWMClass=Mediatar
 Keywords=video;audio;editor;timeline;ffmpeg;mediatar;
 EOF
 

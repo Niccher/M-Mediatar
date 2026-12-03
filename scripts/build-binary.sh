@@ -151,6 +151,17 @@ if [ -f "${RESOURCES_DIR}/icon_256.png" ]; then
     ICON_ARG=(--icon "${RESOURCES_DIR}/icon_256.png")
 fi
 
+# Suppress JDK 24+ JavaFX JNI/Unsafe warnings when packaging on modern JDKs
+JDK_MAJOR="$(java -version 2>&1 | sed -n 's/.*version "\([0-9]*\).*/\1/p' | head -n 1)"
+JDK_MAJOR="${JDK_MAJOR:-11}"
+JDK_RUNTIME_OPTS=()
+if [ "${JDK_MAJOR}" -ge 24 ] 2>/dev/null; then
+    JDK_RUNTIME_OPTS=(
+        --java-options "--enable-native-access=javafx.graphics,javafx.media"
+        --java-options "--sun-misc-unsafe-memory-access=allow"
+    )
+fi
+
 build_jpackage() {
     local pkg_type="$1"
     local out_dir="$2"
@@ -163,6 +174,14 @@ build_jpackage() {
             --java-options "-Djava.library.path=${DEFAULT_GST_PATH}"
         )
     fi
+    local linux_pkg_opts=()
+    if [ "${pkg_type}" = "deb" ] || [ "${pkg_type}" = "rpm" ]; then
+        linux_pkg_opts=(
+            --linux-shortcut
+            --linux-menu-group "AudioVideo;Video;"
+            --linux-app-category "AudioVideo"
+        )
+    fi
     jpackage \
         --type "${pkg_type}" \
         --name "${APP_NAME}" \
@@ -171,7 +190,9 @@ build_jpackage() {
         --description "Lightweight JavaFX multi-track video and audio editor" \
         --module-path "${MODS_DIR}" \
         --module "com.nicch.mediatar/com.nicch.mediatar.App" \
+        "${JDK_RUNTIME_OPTS[@]}" \
         "${gst_opts[@]}" \
+        "${linux_pkg_opts[@]}" \
         "${ICON_ARG[@]}" \
         --dest "${out_dir}"
 }
@@ -219,6 +240,17 @@ case "${MODE}" in
         # Omit host-specific GStreamer paths from Mediatar.cfg so the .run stub detects them at runtime
         build_jpackage "app-image" "${PKG_STAGE}" 0
 
+        # Bundle multi-resolution icons inside the portable payload for automatic desktop/dock integration
+        mkdir -p "${PKG_STAGE}/${APP_NAME}/share/icons"
+        for size in 16 32 48 64 128 256 512; do
+            if [ -f "${RESOURCES_DIR}/icon_${size}.png" ]; then
+                cp "${RESOURCES_DIR}/icon_${size}.png" "${PKG_STAGE}/${APP_NAME}/share/icons/"
+            fi
+        done
+        if [ -f "${RESOURCES_DIR}/icon.svg" ]; then
+            cp "${RESOURCES_DIR}/icon.svg" "${PKG_STAGE}/${APP_NAME}/share/icons/"
+        fi
+
         echo "==> Compressing payload..."
         PAYLOAD_TGZ="${STAGING_DIR}/payload.tar.gz"
         tar -C "${PKG_STAGE}" -czf "${PAYLOAD_TGZ}" "${APP_NAME}"
@@ -230,9 +262,50 @@ case "${MODE}" in
 #!/bin/sh
 set -eu
 # Self-extracting cross-distro Mediatar launcher (payload hash: ${PAYLOAD_HASH})
+SELF_DIR="\$(cd "\$(dirname "\$0")" && pwd)"
+SELF_PATH="\${SELF_DIR}/\$(basename "\$0")"
 CACHE_BASE="\${XDG_CACHE_HOME:-\$HOME/.cache}/mediatar"
 APP_CACHE="\${CACHE_BASE}/${APP_VERSION}-${PAYLOAD_HASH}"
 BIN_PATH="\${APP_CACHE}/${APP_NAME}/bin/${APP_NAME}"
+BUNDLED_ICONS="\${APP_CACHE}/${APP_NAME}/share/icons"
+DATA_HOME="\${XDG_DATA_HOME:-\$HOME/.local/share}"
+DESKTOP_DIR="\${DATA_HOME}/applications"
+DESKTOP_FILE="\${DESKTOP_DIR}/mediatar.desktop"
+ICON_BASE="\${DATA_HOME}/icons/hicolor"
+
+ACTION="run"
+SKIP_DESKTOP=0
+for arg in "\$@"; do
+    case "\${arg}" in
+        --install-desktop) ACTION="install" ;;
+        --uninstall-desktop) ACTION="uninstall" ;;
+        --no-desktop-install) SKIP_DESKTOP=1 ;;
+    esac
+done
+
+refresh_desktop_caches() {
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database "\${DESKTOP_DIR}" >/dev/null 2>&1 || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -f -t "\${ICON_BASE}" >/dev/null 2>&1 || true
+    fi
+}
+
+uninstall_desktop_entry() {
+    rm -f "\${DESKTOP_FILE}"
+    for size in 16 32 48 64 128 256 512; do
+        rm -f "\${ICON_BASE}/\${size}x\${size}/apps/mediatar.png"
+    done
+    rm -f "\${ICON_BASE}/scalable/apps/mediatar.svg"
+    refresh_desktop_caches
+}
+
+if [ "\${ACTION}" = "uninstall" ]; then
+    uninstall_desktop_entry
+    echo "Removed Mediatar desktop entry and icons."
+    exit 0
+fi
 
 if [ ! -x "\${BIN_PATH}" ]; then
     mkdir -p "\${CACHE_BASE}"
@@ -245,7 +318,52 @@ if [ ! -x "\${BIN_PATH}" ]; then
     trap - EXIT INT TERM
 fi
 
-# Auto-detect distro GStreamer 1.0 plugin directory and pass via env + JAVA_TOOL_OPTIONS
+install_desktop_entry() {
+    mkdir -p "\${DESKTOP_DIR}"
+    if [ -d "\${BUNDLED_ICONS}" ]; then
+        for size in 16 32 48 64 128 256 512; do
+            if [ -f "\${BUNDLED_ICONS}/icon_\${size}.png" ]; then
+                mkdir -p "\${ICON_BASE}/\${size}x\${size}/apps"
+                cp "\${BUNDLED_ICONS}/icon_\${size}.png" "\${ICON_BASE}/\${size}x\${size}/apps/mediatar.png"
+            fi
+        done
+        if [ -f "\${BUNDLED_ICONS}/icon.svg" ]; then
+            mkdir -p "\${ICON_BASE}/scalable/apps"
+            cp "\${BUNDLED_ICONS}/icon.svg" "\${ICON_BASE}/scalable/apps/mediatar.svg"
+        fi
+    fi
+    cat <<DESKTOP_EOF > "\${DESKTOP_FILE}"
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=MMediatar
+GenericName=Video Editor
+Comment=Lightweight JavaFX multi-track video and audio editor
+Exec="\${SELF_PATH}" %F
+Icon=mediatar
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+StartupNotify=true
+StartupWMClass=${APP_NAME}
+Keywords=video;audio;editor;timeline;ffmpeg;mediatar;
+DESKTOP_EOF
+    chmod +x "\${DESKTOP_FILE}" 2>/dev/null || true
+    refresh_desktop_caches
+}
+
+if [ "\${ACTION}" = "install" ]; then
+    install_desktop_entry
+    echo "Installed Mediatar desktop entry at \${DESKTOP_FILE}"
+    exit 0
+fi
+
+if [ "\${SKIP_DESKTOP}" -eq 0 ]; then
+    if [ ! -f "\${DESKTOP_FILE}" ] || ! grep -Fq "Exec=\"\${SELF_PATH}\"" "\${DESKTOP_FILE}" 2>/dev/null; then
+        install_desktop_entry || true
+    fi
+fi
+
+# Auto-detect distro GStreamer 1.0 plugin directory (consumed by App.java without JAVA_TOOL_OPTIONS noise)
 DETECTED_GST="\${GST_PLUGIN_PATH:-}"
 if [ -z "\${DETECTED_GST}" ]; then
     for gst_dir in \
@@ -261,7 +379,6 @@ if [ -z "\${DETECTED_GST}" ]; then
 fi
 if [ -n "\${DETECTED_GST}" ]; then
     export GST_PLUGIN_PATH="\${DETECTED_GST}"
-    export JAVA_TOOL_OPTIONS="\${JAVA_TOOL_OPTIONS:+\${JAVA_TOOL_OPTIONS} }-DGST_PLUGIN_PATH=\${DETECTED_GST} -Djava.library.path=\${DETECTED_GST}"
 fi
 
 exec "\${BIN_PATH}" "\$@"

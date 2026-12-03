@@ -252,7 +252,7 @@ public class MainWorkhorse {
                 if (p != null && p.isAlive()) {
                     p.destroyForcibly();
                 }
-                e.printStackTrace();
+                AppLog.error("MEDIA", "Waveform extraction failed for " + file.getName(), e);
                 return null;
             } finally {
                 if (killer != null) killer.cancel(false);
@@ -398,7 +398,7 @@ public class MainWorkhorse {
                 audioThumbnailView.setImage(new javafx.scene.image.Image(is));
             }
         } catch (Exception e) {
-            e.printStackTrace();
+            AppLog.error("UI", "Failed to load audio thumbnail resource", e);
         }
 
         if (previewContainer != null) {
@@ -972,6 +972,7 @@ public class MainWorkhorse {
                 String nameLower = file.getName().toLowerCase();
                 if (nameLower.endsWith(".mp4") || nameLower.endsWith(".mp3") || nameLower.endsWith(".wav") || nameLower.endsWith(".m4a")) {
                     mediaItems.add(new MediaItem(file));
+                    AppLog.info("MEDIA", "Loaded file: " + file.getName());
                 } else if (nameLower.endsWith(".aac")) {
                     File m4aFile = new File(file.getParentFile(), file.getName().substring(0, file.getName().lastIndexOf('.')) + ".m4a");
                     if (!m4aFile.exists()) {
@@ -984,6 +985,7 @@ public class MainWorkhorse {
                         );
                     } else {
                         mediaItems.add(new MediaItem(m4aFile));
+                        AppLog.info("MEDIA", "Loaded file: " + m4aFile.getName());
                     }
                 } else if (isVideoFile(nameLower)) {
                     File mp4File = new File(file.getParentFile(), file.getName().substring(0, file.getName().lastIndexOf('.')) + ".mp4");
@@ -997,6 +999,7 @@ public class MainWorkhorse {
                         );
                     } else {
                         mediaItems.add(new MediaItem(mp4File));
+                        AppLog.info("MEDIA", "Loaded file: " + mp4File.getName());
                     }
                 } else if (isAudioFile(nameLower)) {
                     File mp3File = new File(file.getParentFile(), file.getName().substring(0, file.getName().lastIndexOf('.')) + ".mp3");
@@ -1010,9 +1013,11 @@ public class MainWorkhorse {
                         );
                     } else {
                         mediaItems.add(new MediaItem(mp3File));
+                        AppLog.info("MEDIA", "Loaded file: " + mp3File.getName());
                     }
                 } else {
                     mediaItems.add(new MediaItem(file));
+                    AppLog.info("MEDIA", "Loaded file: " + file.getName());
                 }
             }
         }
@@ -1052,6 +1057,7 @@ public class MainWorkhorse {
         Alert alert = new Alert(Alert.AlertType.INFORMATION, progressMessage, javafx.scene.control.ButtonType.OK);
         ThemeManager.applyTheme(alert);
         alert.show();
+        AppLog.info("MEDIA", "Converting " + sourceFile.getName() + " -> " + targetFile.getName());
         Thread worker = new Thread(() -> {
             boolean success = false;
             try {
@@ -1062,7 +1068,7 @@ public class MainWorkhorse {
                 int exitCode = p.waitFor();
                 success = (exitCode == 0 && targetFile.exists() && targetFile.length() > 0);
             } catch (Exception e) {
-                e.printStackTrace();
+                AppLog.error("MEDIA", "Transcode failed for " + sourceFile.getName(), e);
             } finally {
                 if (!success && targetFile.exists()) {
                     targetFile.delete();
@@ -1072,9 +1078,12 @@ public class MainWorkhorse {
                     alert.close();
                     if (converted) {
                         mediaItems.add(new MediaItem(targetFile));
+                        AppLog.info("MEDIA", "Loaded converted file: " + targetFile.getName());
                     } else if (fallbackToSource) {
                         mediaItems.add(new MediaItem(sourceFile));
+                        AppLog.warn("MEDIA", "Conversion skipped; loaded original file: " + sourceFile.getName());
                     } else {
+                        AppLog.warn("MEDIA", "Could not convert " + sourceFile.getName());
                         showAlert("Conversion Failed", "Could not convert " + sourceFile.getName());
                     }
                 });
@@ -1590,7 +1599,8 @@ public class MainWorkhorse {
             
             btnPlay.setText("Play");
         } catch (Exception e) {
-            System.err.println("Silent load failed: " + e.getMessage());
+            AppLog.warn("MEDIA", "Preview load failed: " + e.getMessage());
+            AppLog.debug("MEDIA", "Preview load exception: " + e);
         }
     }
     
@@ -1699,7 +1709,7 @@ public class MainWorkhorse {
             exportStage.show();
             exportStage.toFront();
         } catch (Exception e) {
-            e.printStackTrace();
+            AppLog.error("RENDER", "Could not open Export Dialog", e);
             showAlert("Error", "Could not open Export Dialog: " + e.getMessage());
         }
     }
@@ -1746,10 +1756,11 @@ public class MainWorkhorse {
             try {
                 ProjectSerializer.saveProject(file, mediaItems, tracks);
                 hasUnsavedChanges = false;
+                AppLog.info("PROJ", "Saved project: " + file.getAbsolutePath());
                 showAlert("Success", "Project saved successfully to:\n" + file.getAbsolutePath());
                 return true;
             } catch (Exception e) {
-                e.printStackTrace();
+                AppLog.error("PROJ", "Failed to save project " + file.getName(), e);
                 showAlert("Save Error", "Failed to save project:\n" + e.getMessage());
             }
         }
@@ -1882,14 +1893,16 @@ public class MainWorkhorse {
                 }
 
                 if (!missingFiles.isEmpty()) {
+                    AppLog.warn("PROJ", "Loaded project " + file.getName() + " with " + missingFiles.size() + " missing media file(s)");
                     showAlert("Warning", "Project loaded, but the following files were not found on disk:\n" 
                         + String.join("\n", missingFiles) + "\n\nPaths might need to be resolved for playback.");
                 } else {
+                    AppLog.info("PROJ", "Loaded project: " + file.getAbsolutePath());
                     showAlert("Success", "Project loaded successfully!");
                 }
 
             } catch (Exception e) {
-                e.printStackTrace();
+                AppLog.error("PROJ", "Failed to load project " + file.getName(), e);
                 showAlert("Load Error", "Failed to load project:\n" + e.getMessage());
             }
         }
