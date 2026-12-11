@@ -14,6 +14,7 @@ module com.nicch.mediatar {
     requires javafx.fxml;
     requires javafx.media;
     requires java.xml;
+    requires java.prefs;
 
     opens com.nicch.mediatar to javafx.fxml;
     exports com.nicch.mediatar;
@@ -23,6 +24,7 @@ module com.nicch.mediatar {
 - **`requires javafx.media;`**: Supplies the GStreamer native bridge, `MediaPlayer`, and `MediaView`.
 - **`opens com.nicch.mediatar to javafx.fxml;`**: Enables JavaFX reflection to bind FXML fields into controllers (`MainWorkhorse`, `ExportDialogController`).
 - **`requires java.xml;`**: Enables W3C DOM parsing and XML document transformation.
+- **`requires java.prefs;`**: Persists user preferences (active theme, workspace directories, fallback key reference) via `WorkspaceStorage`.
 
 ---
 
@@ -30,14 +32,16 @@ module com.nicch.mediatar {
 
 ```
 src/main/java/com/nicch/mediatar/
+├── AboutDialog.java             # 3-tab About, system diagnostics & shortcuts modal
 ├── App.java                     # Vanilla entry point
+├── AppLog.java                  # Zero-dependency activity & rolling file logger
 ├── MMediatar.java               # JavaFX Application subclass
 ├── MainWorkhorse.java           # Central UI controller & playback loop
 ├── TimelinePane.java            # Custom Canvas-based multi-track timeline widget
 ├── Exporter.java                # Multi-pass FFmpeg rendering pipeline
 ├── ExportConfig.java            # Export parameters and callback interface
 ├── ExportDialogController.java  # FXML controller for export configuration
-├── PlatformUtils.java           # Cached OS command & file manager integration
+├── PlatformUtils.java           # Cached OS command, browser & file manager helpers
 ├── ProjectSerializer.java       # AES-256-GCM encrypted XML persistence
 ├── ThemeManager.java            # Centralized CSS theme management
 └── WorkspaceStorage.java        # Persistent user directories, theme & key storage

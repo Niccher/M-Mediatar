@@ -102,7 +102,7 @@ java --module-path /usr/share/openjfx/lib \
      --add-modules javafx.controls,javafx.fxml,javafx.media \
      -DGST_PLUGIN_PATH=/usr/lib/x86_64-linux-gnu/gstreamer-1.0 \
      -Djava.library.path=/usr/lib/x86_64-linux-gnu/gstreamer-1.0 \
-     -cp target/Mediatar-1.0-SNAPSHOT.jar \
+     -cp target/Mediatar-1.0.1.jar \
      com.nicch.mediatar.App
 ```
 

@@ -127,9 +127,19 @@ javac --release 11 \
 
 cp -r "${PROJECT_ROOT}/src/main/resources/"* "${CLASSES_DIR}/"
 
+# Embed dynamic build metadata so the About dialog never displays stale version/date info
+BUILD_DATE="$(date -u '+%Y-%m-%d')"
+GIT_COMMIT="$(git -C "${PROJECT_ROOT}" rev-parse --short HEAD 2>/dev/null || echo 'dev')"
+cat <<EOF > "${CLASSES_DIR}/com/nicch/mediatar/build.properties"
+app.version=${APP_VERSION}
+build.date=${BUILD_DATE}
+git.commit=${GIT_COMMIT}
+EOF
+
 echo "==> Packaging modular Mediatar.jar..."
 jar --create \
     --file "${MODS_DIR}/Mediatar-${APP_VERSION}.jar" \
+    --module-version "${APP_VERSION}" \
     --main-class com.nicch.mediatar.App \
     -C "${CLASSES_DIR}" .
 

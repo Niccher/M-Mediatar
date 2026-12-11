@@ -1,110 +1,50 @@
-# Engineering: Continuous Integration (CI)
+# Engineering: Quality Gates & Pre-Merge Verification
 
-This document describes the automated continuous integration pipelines, quality gates, and automated linters configured for **MMediatar**.
+MMediatar is maintained as a clean, standard Git repository with **no `.github/` workflow or Dependabot configuration files**. Instead of hosted CI runners, all quality gates are run locally before pushing to `dev` or opening a Merge/Pull Request into `master`.
 
-## Workflow Architecture
-
-MMediatar utilizes GitHub Actions to enforce code compilation and documentation quality on every commit and pull request.
+## Pre-Merge Verification Pipeline
 
 ```mermaid
 flowchart TD
-    Push[Git Push / Pull Request] --> Matrix{Workflow Dispatch}
-    
-    Matrix --> JobDocs[Job: Lint Documentation\n.github/workflows/docs-verify.yml]
-    Matrix --> JobBuild[Job: Maven Build & Compile\nmvn clean compile package]
-    
-    JobDocs --> LintScript[python3 scripts/lint-docs.py .]
-    LintScript -->|Zero Warnings & Errors| PassDocs([Docs Gate: PASS])
-    
-    JobBuild --> Compile[Java 11 Compiler Check]
-    Compile --> Package[JAR Generation Check]
-    Package --> PassBuild([Build Gate: PASS])
+    Dev[Local Changes on dev / feature branch] --> Gate1[Gate 1: Compile & Unit Tests\nmvn -B clean test]
+    Gate1 --> Gate2[Gate 2: Documentation Linter\npython3 scripts/lint-docs.py .]
+    Gate2 --> Gate3[Gate 3: Shell Script Syntax\nbash -n scripts/*.sh]
+    Gate3 --> Gate4[Gate 4: Packaging Smoke Test\n./scripts/build-binary.sh --portable]
+    Gate4 --> Ready([Ready to Push to dev & Open MR to master])
 ```
 
 ---
 
-## 1. Documentation Linter Workflow (`docs-verify.yml`)
+## Mandatory Local Checks
 
-Located at `.github/workflows/docs-verify.yml`, this job verifies all documentation against the project-docs v3.1 specification:
+Run these commands from the repository root before committing or opening a Merge Request:
 
-```yaml
-name: Documentation Quality Verification
+### 1. Build & Unit Tests
+```bash
+mvn -B clean test
+```
+Compiles all Java 11 sources against `module-info.java` and executes the JUnit 5 test suite (`ExportPipelineTest`, `ProjectSerializerTest`, `TimelineAndStorageTest`).
 
-on:
-  push:
-    branches: [ master, main ]
-    paths:
-      - 'README.md'
-      - 'docs/**'
-      - 'mkdocs.yml'
-      - 'scripts/lint-docs.py'
-      - '.github/workflows/docs-verify.yml'
-  pull_request:
-    branches: [ master, main ]
-    paths:
-      - 'README.md'
-      - 'docs/**'
-      - 'mkdocs.yml'
-      - 'scripts/lint-docs.py'
-      - '.github/workflows/docs-verify.yml'
+### 2. Documentation Quality Linter
+```bash
+python3 scripts/lint-docs.py .
+```
+Validates:
+- `README.md` stays concise ($\le 150$ lines) with zero leaked code-editing instructions.
+- All internal relative Markdown links resolve cleanly.
+- Every `mermaid` diagram block is syntactically closed.
+- Zero accidental API keys, private keys, or hardcoded secrets exist in documentation.
 
-jobs:
-  lint-docs:
-    name: Lint Project Documentation
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Run project-docs Quality Linter
-        run: |
-          python3 scripts/lint-docs.py .
+### 3. Shell Script Validation
+```bash
+bash -n scripts/build-binary.sh
+bash -n scripts/install-desktop-launcher.sh
 ```
 
----
-
-## 2. Recommended Build & Verification Workflow
-
-To validate compilation on clean runner environments, add `.github/workflows/build.yml`:
-
-```yaml
-name: Build and Verify
-
-on:
-  push:
-    branches: [ master, main ]
-  pull_request:
-    branches: [ master, main ]
-
-jobs:
-  build:
-    name: Maven Build on Ubuntu
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Check out code
-        uses: actions/checkout@v4
-
-      - name: Set up JDK 11
-        uses: actions/setup-java@v4
-        with:
-          java-version: '11'
-          distribution: 'temurin'
-          cache: maven
-
-      - name: Install System Dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg libgstreamer1.0-0 gstreamer1.0-plugins-base xvfb
-
-      - name: Build with Maven
-        run: mvn -B clean package
+### 4. Native Packaging Verification (When Changing Build or Runtime Code)
+```bash
+./scripts/build-binary.sh --portable
 ```
+Produces a self-contained `.run` executable under `dist/` with embedded `build.properties` metadata and `SHA256SUMS`.
 
-For developer contribution guidelines, see [contributing.md](contributing.md).
+For developer contribution guidelines and the `dev` → `master` branch workflow, see [contributing.md](contributing.md).

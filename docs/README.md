@@ -44,14 +44,16 @@ Mediatar/
 ├── src/
 │   └── main/
 │       ├── java/com/nicch/mediatar/
+│       │   ├── AboutDialog.java            # 3-tab About, diagnostics, shortcuts & license modal
 │       │   ├── App.java                    # Vanilla Java launcher (bypasses FX classpath check)
+│       │   ├── AppLog.java                 # Zero-dependency activity & rolling file logger
 │       │   ├── MMediatar.java              # JavaFX Application bootstrap & window lifecycle
 │       │   ├── MainWorkhorse.java          # Primary UI controller, track manager & playback loop
 │       │   ├── TimelinePane.java           # Custom Canvas-based multi-track timeline widget
 │       │   ├── Exporter.java               # Multi-pass FFmpeg rendering pipeline orchestrator
 │       │   ├── ExportConfig.java           # Export parameter transfer object & callback definition
 │       │   ├── ExportDialogController.java # FXML dialog controller for render options
-│       │   ├── PlatformUtils.java          # Cached OS command & file manager integration helpers
+│       │   ├── PlatformUtils.java          # Cached OS command, browser & file manager helpers
 │       │   ├── ProjectSerializer.java      # AES-256-GCM encrypted XML persistence (.mediatar)
 │       │   ├── ThemeManager.java           # Centralized CSS theme switcher
 │       │   └── WorkspaceStorage.java       # Persistent user directories, theme & encryption key
@@ -59,6 +61,7 @@ Mediatar/
 │           ├── mainworkhorse.fxml          # Primary UI view tree
 │           ├── export_dialog.fxml          # Export dialog view tree
 │           ├── audio_thumbnail.png         # Audio track visual placeholder
+│           ├── icon*.png / icon.svg        # Multi-resolution square app & dock icons
 │           ├── logo.png                    # Application raster branding
 │           └── logo.svg                    # Application vector branding
 └── docs/                                   # Software engineering documentation

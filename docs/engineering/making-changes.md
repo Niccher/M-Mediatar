@@ -48,7 +48,7 @@ This document provides a task-oriented recipe table, modification workflows, and
 
 ## Definition of Done (DoD)
 
-Before any feature branch or pull request is merged into `master`:
+Before any feature branch or pull request is merged into `dev` (and before `dev` is merged into `master`):
 
 - [ ] **Code Compiles Cleanly:** `mvn clean compile` succeeds with zero errors.
 - [ ] **Persistence Backwards-Compatibility:** `ProjectSerializer` successfully loads legacy `.mediatar` project files without crashing.

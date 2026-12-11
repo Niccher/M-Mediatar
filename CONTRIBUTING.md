@@ -1,6 +1,6 @@
 # Contributing to MMediatar
 
-Thank you for your interest in contributing to **MMediatar**! Every bug report, documentation improvement, and pull request helps make the editor better for Linux users.
+Thank you for your interest in contributing to **MMediatar**! MMediatar is a work-in-progress hobby project built to scale to larger Linux video editing workflows, and we warmly welcome fellow coders of all experience levels. Every bug report, documentation improvement, and pull request helps make the editor better.
 
 ## Code of Conduct
 
@@ -18,12 +18,19 @@ All contributors and participants are expected to follow our [Code of Conduct](C
 
 ## Development Workflow
 
-1. Create a feature or fix branch from `master`:
+We maintain a two-branch Git workflow:
+- **`master`**: Stable release branch.
+- **`dev`**: Active integration/staging branch where all ongoing work lands before being merged into `master` via Merge/Pull Request.
+
+1. Switch to `dev` and create a feature or fix branch from `dev`:
    ```bash
+   git checkout dev
+   git pull origin dev
    git checkout -b feat/short-description
    ```
 2. Follow the repository formatting rules in [`.editorconfig`](.editorconfig) and [`.gitattributes`](.gitattributes).
 3. Write clear, focused commits using [Conventional Commits](https://www.conventionalcommits.org/) (for example: `feat(timeline): ...`, `fix(export): ...`, `docs: ...`).
+4. Open your Pull Request targeting **`dev`** (not `master`).
 
 ## Testing & Verification
 

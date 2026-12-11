@@ -8,7 +8,8 @@ MMediatar dependencies must remain synchronized to ensure consistent desktop vid
 
 | MMediatar Release | Target JDK | JavaFX Release | GStreamer Core | FFmpeg Baseline | .mediatar Schema |
 |---|---|---|---|---|---|
-| **1.0.0 (Current)** | OpenJDK 11, 17, 21 | 22.0.1 | 1.16+ / 1.18+ / 1.20+ | 4.4+ / 5.x / 6.x / 7.x | 2.0 (XML/AES-256-GCM, v1 read fallback) |
+| **1.0.1 (Current)** | OpenJDK 11, 17, 21, 24+ | 22.0.1 | 1.16+ / 1.18+ / 1.20+ | 4.4+ / 5.x / 6.x / 7.x | 2.0 (XML/AES-256-GCM, v1 read fallback) |
+| **1.0.0** | OpenJDK 11, 17, 21 | 22.0.1 | 1.16+ / 1.18+ / 1.20+ | 4.4+ / 5.x / 6.x / 7.x | 2.0 (XML/AES-256-GCM, v1 read fallback) |
 | **0.9.x (Beta)** | OpenJDK 11 | 21.0.2 | 1.16+ | 4.2+ | 1.0 (XML/AES-128) |
 
 ---

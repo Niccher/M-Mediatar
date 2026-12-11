@@ -13,6 +13,14 @@ When launching MMediatar directly via `java` or through Maven, the following sys
 | `-Dprism.order` | `es2,sw` | Controls JavaFX graphics pipeline fallback (OpenGL ES 2 hardware acceleration, falling back to software). |
 | `-Dglass.gtk.uiScale` | `1.0` | Overrides GTK display scaling factor (useful for HiDPI or fractional scaling under Wayland). |
 
+### Environment Variables & CLI Flags
+
+| Variable / Flag | Default | Description |
+|---|---|---|
+| `MEDIATAR_DEBUG=1` or `--debug` / `-d` | Off | Echo verbose debug logs and full stack traces to the terminal in addition to `~/.local/state/mediatar/mediatar.log`. |
+| `MEDIATAR_PROJECT_KEY` | Auto-generated 256-bit key | Optional Base64-encoded 32-byte AES key override for `.mediatar` project encryption/decryption. |
+| `XDG_STATE_HOME` | `~/.local/state` | Base directory for rolling activity logs (`mediatar/mediatar.log`). |
+
 ### Customizing Paths by Distribution
 
 If your Linux distribution stores GStreamer libraries in non-standard paths, pass them during launch:

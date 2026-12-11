@@ -8,7 +8,7 @@ Because MMediatar is a standalone JavaFX desktop application, it can be distribu
 
 ```mermaid
 flowchart LR
-    SRC[Source Code\nJava 11 + JavaFX] -->|Maven Build| JAR[Executable / Classpath JAR\ntarget/Mediatar-1.0-SNAPSHOT.jar]
+    SRC[Source Code\nJava 11 + JavaFX] -->|Maven Build| JAR[Executable / Classpath JAR\ntarget/Mediatar-1.0.1.jar]
     JAR -->|jlink + jpackage| DEB[Debian / Ubuntu Package\n.deb with bundled JRE]
     JAR -->|AppImage Kit| APP[AppImage / Portable Binary\nZero system dependency]
     JAR -->|Manual Launch| USER[Local Linux Desktop\nSystem JRE + OpenJFX]
@@ -50,6 +50,7 @@ module com.nicch.mediatar {
     requires javafx.fxml;
     requires javafx.media;
     requires java.xml;
+    requires java.prefs;
     opens com.nicch.mediatar to javafx.fxml;
     exports com.nicch.mediatar;
 }
@@ -76,7 +77,7 @@ jpackage --type deb \
          --module com.nicch.mediatar/com.nicch.mediatar.App \
          --runtime-image target/mediatar-runtime \
          --icon src/main/resources/com/nicch/mediatar/icon.png \
-         --app-version 1.0.0 \
+         --app-version 1.0.1 \
          --linux-shortcut \
          --linux-menu-group "AudioVideo;Video;AudioVideoEditing;"
 ```

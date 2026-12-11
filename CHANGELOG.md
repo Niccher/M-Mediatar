@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Rich, theme-aware 3-tab `AboutDialog` (Overview, System & Diagnostics, Shortcuts & License) with copyable system diagnostics and log folder shortcut.
+- `PlatformUtils.openUrl()` and `PlatformUtils.detectFfmpegVersion()` helpers.
+- Dynamic `build.properties` generation (`app.version`, `build.date`, `git.commit`) and `--module-version` metadata in `scripts/build-binary.sh`, plus JAR `Implementation-Version` manifest entry in `pom.xml`.
+- Two-branch Git workflow (`master` + `dev` staging branch) documented across `README.md`, `CONTRIBUTING.md`, and `docs/`.
+
+### Changed
+- Updated `README.md` and `docs/` to highlight project status (WIP hobby project built to scale), component interactions, contributor onboarding, `AppLog`/`AboutDialog` subsystems, and `v1.0.1` version references.
+- Aligned `docs/engineering/ci.md` with local verification quality gates (no `.github/` workflows or Dependabot configs).
+
 ## [1.0.1] - 2026-12-03
 
 ### Added

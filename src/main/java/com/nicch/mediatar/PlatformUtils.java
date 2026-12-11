@@ -86,6 +86,52 @@ final class PlatformUtils {
     }
 
     /**
+     * Opens an HTTP(S) URL in the user's default Linux browser via {@code xdg-open}.
+     */
+    static void openUrl(String url) {
+        if (url == null || (!url.startsWith("https://") && !url.startsWith("http://"))) {
+            return;
+        }
+        try {
+            ProcessBuilder pb = new ProcessBuilder("xdg-open", url);
+            pb.redirectOutput(ProcessBuilder.Redirect.DISCARD);
+            pb.redirectError(ProcessBuilder.Redirect.DISCARD);
+            pb.start();
+        } catch (Exception e) {
+            AppLog.warn("UI", "Could not open URL: " + url);
+        }
+    }
+
+    /**
+     * Probes the installed {@code ffmpeg} version string (first token after "ffmpeg version"),
+     * or returns {@code null} if {@code ffmpeg} is unavailable.
+     */
+    static String detectFfmpegVersion() {
+        Process p = null;
+        try {
+            ProcessBuilder pb = new ProcessBuilder("ffmpeg", "-version");
+            pb.redirectErrorStream(true);
+            p = pb.start();
+            try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(p.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+                String firstLine = reader.readLine();
+                p.waitFor(2, TimeUnit.SECONDS);
+                if (firstLine != null && firstLine.startsWith("ffmpeg version ")) {
+                    String rest = firstLine.substring("ffmpeg version ".length()).trim();
+                    int sp = rest.indexOf(' ');
+                    return sp > 0 ? rest.substring(0, sp) : rest;
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (p != null && p.isAlive()) {
+                p.destroyForcibly();
+            }
+        }
+        return null;
+    }
+
+    /**
      * Checks whether {@code ffmpeg} and {@code ffprobe} are present on {@code PATH}.
      * Returns {@code null} when both are available, or an actionable install message if either is missing.
      */

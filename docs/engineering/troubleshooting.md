@@ -24,7 +24,7 @@ mvn clean compile
 ### 2. `Error: JavaFX runtime components are missing, and are required to run this application`
 
 **Symptom:**  
-Running `java -jar target/Mediatar-1.0-SNAPSHOT.jar` fails with the classic JavaFX runtime components missing error.
+Running `java -jar target/Mediatar-1.0.1.jar` fails with the classic JavaFX runtime components missing error.
 
 **Cause:**  
 JavaFX was decoupled from the JDK in Java 11. When executing a JAR directly without the JavaFX plugin, the `--module-path` must be explicitly specified unless using the `App.java` non-modular fallback launcher.
@@ -38,7 +38,7 @@ Or launch via `com.nicch.mediatar.App` directly with module arguments:
 ```bash
 java --module-path /path/to/javafx-sdk/lib \
      --add-modules javafx.controls,javafx.fxml,javafx.media \
-     -cp target/Mediatar-1.0-SNAPSHOT.jar \
+     -cp target/Mediatar-1.0.1.jar \
      com.nicch.mediatar.App
 ```
 
@@ -70,7 +70,7 @@ Gluon Scene Builder refuses to open `mainworkhorse.fxml` or displays red placeho
 Custom JavaFX components (like `TimelinePane`) cannot be instantiated by Scene Builder without the compiled classpath.
 
 **Solution:**  
-In Scene Builder, navigate to **Custom Library Manager** → **Add JAR/FXML** and add `target/Mediatar-1.0-SNAPSHOT.jar`. This informs Scene Builder how to render custom widgets.
+In Scene Builder, navigate to **Custom Library Manager** → **Add JAR/FXML** and add `target/Mediatar-1.0.1.jar`. This informs Scene Builder how to render custom widgets.
 
 ---
 

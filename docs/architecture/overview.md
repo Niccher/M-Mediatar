@@ -1,6 +1,14 @@
 # Architecture Overview
 
-MMediatar is an offline, standalone desktop multi-track video editor built on the Java Virtual Machine using JavaFX 22.0.1 and native FFmpeg subprocesses.
+MMediatar is an offline, standalone single-repository desktop multi-track video editor built on the Java Virtual Machine using JavaFX 22.0.1 and native FFmpeg subprocesses. There are no external backend microservices or sibling repositories—all runtime interactions happen between the JVM desktop process and native Linux OS subsystems.
+
+## Scalability & Design Philosophy
+
+Although MMediatar began as a **work-in-progress hobby project**, its architecture is intentionally structured to scale gracefully as projects and media files grow:
+- **Subprocess Offloading:** Heavy transcoding, waveform downmixing, and multi-pass rendering run in external native `ffmpeg`/`ffprobe` processes rather than inside the JVM heap, keeping memory bounded and the UI responsive on multi-gigabyte video assets.
+- **Single-Canvas Timeline Virtualization:** `TimelinePane` renders all 5 tracks and clips onto a single double-buffered 2D `Canvas` instead of instantiating thousands of JavaFX scene-graph nodes, enabling smooth scrubbing and zooming on dense timelines.
+- **Streaming Audio Waveforms:** Audio peaks are downsampled on the fly via FFmpeg (`-ac 1 -ar 50 -f s8 -`) so long audio tracks consume minimal RAM.
+- **Modular Packaging:** JPMS (`module-info.java`) + `jlink`/`jpackage` support self-contained distribution across Linux distributions.
 
 ## System Context (C4 Context)
 
@@ -80,7 +88,8 @@ flowchart TB
 | **Timeline Canvas** | `TimelinePane.java` | Custom `Canvas` widget drawing 5 tracks (T1, V1, V2, A1, A2), clips, selection borders, playhead, snapping lines, waveforms | Direct double-buffered 2D canvas drawing |
 | **Preview & VU Meter** | `MainWorkhorse.java`, `TimelinePane.java` | Two stacked `MediaView` elements (V1 primary, V2 picture-in-picture) and 16-band `AudioSpectrumListener` | JavaFX `MediaPlayer` callbacks |
 | **Rendering Pipeline** | `Exporter.java`, `ExportConfig.java` | Translates timeline track state into complex FFmpeg command lines (gap filling, concat, amix, overlay, drawtext) | Standard I/O stream redirection via `ProcessBuilder` |
-| **Project Persistence** | `ProjectSerializer.java` | Serializes tracks, clips, speeds, and overlays into AES-256-GCM encrypted XML files (`.mediatar`) | In-memory XXE-hardened DOM parser (`javax.xml`) and `Cipher` |
+| **Project Persistence** | `ProjectSerializer.java`, `WorkspaceStorage.java` | Serializes tracks, clips, speeds, and overlays into AES-256-GCM encrypted XML files (`.mediatar`) and manages default user directories/keys | In-memory XXE-hardened DOM parser (`javax.xml`), `Cipher`, and `java.util.prefs` |
+| **Diagnostics & OS Integration** | `AppLog.java`, `PlatformUtils.java`, `AboutDialog.java` | Rolling activity logs (`~/.local/state/mediatar/mediatar.log`), cached OS/FFmpeg/file-manager probing, and 3-tab About/Diagnostics modal | Standard I/O streams, `ProcessBuilder`, and JavaFX `Stage` |
 | **Theming** | `ThemeManager.java` | Controls unified color palette across workspace and dialogs | Dynamic JavaFX inline CSS injection |
 
 ---

@@ -1,13 +1,14 @@
 # Engineering: Contributing
 
-Thank you for your interest in contributing to **MMediatar**! This document outlines our branch conventions, code review standards, and development guidelines.
+Thank you for your interest in contributing to **MMediatar**! MMediatar is an open, work-in-progress hobby project built to scale, and fellow coders are warmly invited to help. This document outlines our branch conventions, code review standards, and development guidelines.
 
 ## Branch Strategy
 
-- **`master` / `main`:** Production-ready code. Must always compile and pass documentation quality checks.
-- **`feature/<feature-name>`:** New capabilities (e.g. `feature/audio-eq-filter`).
-- **`fix/<bug-description>`:** Bug fixes (e.g. `fix/wayland-scaling-offset`).
-- **`docs/<topic>`:** Documentation additions and clarifications.
+- **`master`:** Stable release branch. Updated only via reviewed Merge/Pull Requests from `dev`.
+- **`dev`:** Main staging/integration branch where all active development lands first.
+- **`feature/<feature-name>`:** New capabilities branched from `dev` (e.g. `feature/audio-eq-filter`).
+- **`fix/<bug-description>`:** Bug fixes branched from `dev` (e.g. `fix/wayland-scaling-offset`).
+- **`docs/<topic>`:** Documentation additions and clarifications branched from `dev`.
 
 ---
 
