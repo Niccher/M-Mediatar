@@ -9,13 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Rich, theme-aware 3-tab `AboutDialog` (Overview, System & Diagnostics, Shortcuts & License) with copyable system diagnostics and log folder shortcut.
-- `PlatformUtils.openUrl()` and `PlatformUtils.detectFfmpegVersion()` helpers.
+- `PlatformUtils.openUrl()`, `PlatformUtils.isValidHttpUrl()`, and cached `PlatformUtils.detectFfmpegVersion()` helpers with JUnit 5 unit tests.
+- `.env.example` documenting optional runtime environment variables and dynamic 256-bit `SecureRandom` project key storage.
 - Dynamic `build.properties` generation (`app.version`, `build.date`, `git.commit`) and `--module-version` metadata in `scripts/build-binary.sh`, plus JAR `Implementation-Version` manifest entry in `pom.xml`.
 - Two-branch Git workflow (`master` + `dev` staging branch) documented across `README.md`, `CONTRIBUTING.md`, and `docs/`.
 
 ### Changed
-- Updated `README.md` and `docs/` to highlight project status (WIP hobby project built to scale), component interactions, contributor onboarding, `AppLog`/`AboutDialog` subsystems, and `v1.0.1` version references.
+- Updated `README.md` and `docs/` with WIP/hobby-project-built-to-scale positioning, component interactions, release distribution strategy (Git Releases vs. `git clone`), local-first privacy/data governance, `AppLog`/`AboutDialog` subsystems, and `v1.0.1` version references.
 - Aligned `docs/engineering/ci.md` with local verification quality gates (no `.github/` workflows or Dependabot configs).
+
+### Fixed
+- Corrected export codec options in `docs/user/configuration.md` to match `ExportConfig` allowlists (removed invalid video `copy`, changed `opus` to `libopus`).
+- Updated stale `1.0.0` version comments in `scripts/build-binary.sh` usage header.
+
+### Removed
+- Removed unused `.dockerignore` file (MMediatar is a standalone Linux desktop application with no Docker stack).
 
 ## [1.0.1] - 2026-12-03
 

@@ -40,13 +40,21 @@ $$\text{MAJOR}.\text{MINOR}.\text{PATCH}$$
 
 ---
 
+## Distribution Strategy (Git Releases vs. `git clone`)
+
+- **End-Users (Recommended):** Download versioned Git release artifacts from GitHub Releases (`vX.Y.Z` tags). Each release provides pre-built Linux binaries (`.run`, `.deb`, `.rpm`) with `SHA256SUMS` verification, plus GitHub's automatic source `.zip`/`.tar.gz` archives.
+- **Developers & Contributors:** Use `git clone` (staging work on `dev`) to inspect source code, run tests, and build locally with Maven or `./scripts/build-binary.sh`.
+
+---
+
 ## Release Checklist
 
+- [ ] Stage and verify all changes on `dev`, then merge `dev` → `master` via Merge/Pull Request (or fast-forward merge).
 - [ ] Update `<version>` in `pom.xml` to `<MAJOR>.<MINOR>.<PATCH>`.
 - [ ] Run complete test suite (`mvn -B clean test`) and verification smoke tests.
 - [ ] Execute `python3 scripts/lint-docs.py .` to ensure documentation quality passes cleanly.
 - [ ] Verify local binary builds (`./scripts/build-binary.sh --portable` and `--deb`) and `SHA256SUMS`.
-- [ ] Create an annotated git tag `v<MAJOR>.<MINOR>.<PATCH>` and push both branch and tag to `origin`.
+- [ ] Create an annotated git tag `v<MAJOR>.<MINOR>.<PATCH>` on `master` and push both branches and tags to `origin`.
 - [ ] Create the GitHub Release for `v<MAJOR>.<MINOR>.<PATCH>` and upload `dist/*.run`, `dist/*.deb` (and `dist/*.rpm` if built), and `dist/SHA256SUMS`.
 - [ ] Verify downloaded release binary on clean Ubuntu, Fedora, and Arch installations.
 

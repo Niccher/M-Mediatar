@@ -67,4 +67,23 @@ class TimelineAndStorageTest {
         assertFalse(PlatformUtils.isCommandAvailable("definitely_nonexistent_mediatar_cmd_xyz"));
         assertNotNull(PlatformUtils.detectFileManager());
     }
+
+    @Test
+    void platformUtilsUrlValidationAndFfmpegProbe() {
+        assertTrue(PlatformUtils.isValidHttpUrl("https://github.com/Niccher/M-Mediatar"));
+        assertTrue(PlatformUtils.isValidHttpUrl("  http://example.org/docs  "));
+
+        assertFalse(PlatformUtils.isValidHttpUrl(null));
+        assertFalse(PlatformUtils.isValidHttpUrl(""));
+        assertFalse(PlatformUtils.isValidHttpUrl("https://"));
+        assertFalse(PlatformUtils.isValidHttpUrl("javascript:alert(1)"));
+        assertFalse(PlatformUtils.isValidHttpUrl("file:///etc/passwd"));
+        assertFalse(PlatformUtils.isValidHttpUrl("https://example.org/path with space"));
+        assertFalse(PlatformUtils.isValidHttpUrl("https://example.org/\nmalicious"));
+
+        // Verify detectFfmpegVersion() never throws and returns consistent cached output
+        String v1 = PlatformUtils.detectFfmpegVersion();
+        String v2 = PlatformUtils.detectFfmpegVersion();
+        assertEquals(v1, v2);
+    }
 }

@@ -48,9 +48,9 @@ sudo pacman -S jdk11-openjdk maven ffmpeg gstreamer gst-plugins-base gst-plugins
 
 ## Setup and Run
 
-### Option A: Download Pre-built Linux Binaries (Recommended)
+### Option A: Download Pre-built Linux Binaries (Recommended for End-Users)
 
-Download the latest release from [GitHub Releases](https://github.com/Niccher/M-Mediatar/releases) (`.run` portable executable, `.deb`, `.rpm`, and `SHA256SUMS`):
+Download a tagged release from [GitHub Releases](https://github.com/Niccher/M-Mediatar/releases) (`.run` portable executable, `.deb`, `.rpm`, `SHA256SUMS`, plus GitHub's automatic source `.zip`/`.tar.gz` archives):
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing
@@ -58,7 +58,7 @@ chmod +x Mediatar-*-linux-x86_64.run
 ./Mediatar-*-linux-x86_64.run
 ```
 
-### Option B: Build and Run from Source
+### Option B: Clone & Build from Source (Developers & Contributors)
 
 1. Clone the repository:
    ```bash
@@ -83,10 +83,16 @@ chmod +x Mediatar-*-linux-x86_64.run
 |---|---|---|---|
 | `GST_PLUGIN_PATH` | Env var / JVM option | `/usr/lib/x86_64-linux-gnu/gstreamer-1.0` | Path to GStreamer 1.0 plugins |
 | `MEDIATAR_DEBUG` / `--debug` | Env var / CLI flag | Off | Echo verbose debug logs and stack traces to terminal |
-| Theme | View → Themes menu | Solarized | UI color theme (`Solarized`, `Dark`, `Light`) |
-| Export Destination | Export Dialog chooser | `~/Videos/MMediatar/Exports` | Rendered output directory (`Final_Render.*`) |
+| `MEDIATAR_PROJECT_KEY` | Env var (optional) | Auto-generated 256-bit key (`0600`) | Override local dynamic AES-256-GCM project key |
+| Theme / Export Folder | UI Menus | Solarized / `~/Videos/MMediatar/Exports` | UI color theme & rendered output directory |
 
-Full configuration reference: [docs/user/configuration.md](docs/user/configuration.md).
+See [.env.example](.env.example) and [docs/user/configuration.md](docs/user/configuration.md) for all environment options and key storage details.
+
+## Privacy, Scale & Data Governance
+
+- **Local-First Privacy:** Built for solo editors, families, and small teams (~20 users). Zero telemetry, zero network sockets, and OS-level user isolation ensure no cross-user data mix-up.
+- **Dynamic Key Security:** Each user gets an auto-generated 256-bit `SecureRandom` key (`~/.config/mediatar/project.key`, `0600` permissions) for AES-256-GCM `.mediatar` files—never hardcoded or committed.
+- **Built to Scale:** Heavy 4K/8K transcoding and rendering run in isolated `ffmpeg` subprocesses with single-canvas timeline rendering so the editor scales cleanly per workstation.
 
 ## Something Went Wrong?
 

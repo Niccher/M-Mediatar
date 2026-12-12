@@ -14,6 +14,8 @@ final class PlatformUtils {
     };
 
     private static volatile String cachedFileManager;
+    private static volatile boolean ffmpegVersionProbed;
+    private static volatile String cachedFfmpegVersion;
 
     private PlatformUtils() {
     }
@@ -86,27 +88,61 @@ final class PlatformUtils {
     }
 
     /**
+     * Validates that {@code url} is a well-formed HTTP(S) URL with a non-empty host
+     * and no embedded whitespace or ASCII control characters.
+     */
+    static boolean isValidHttpUrl(String url) {
+        if (url == null) {
+            return false;
+        }
+        String trimmed = url.trim();
+        String rest;
+        if (trimmed.startsWith("https://")) {
+            rest = trimmed.substring("https://".length());
+        } else if (trimmed.startsWith("http://")) {
+            rest = trimmed.substring("http://".length());
+        } else {
+            return false;
+        }
+        if (rest.isEmpty() || rest.startsWith("/")) {
+            return false;
+        }
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c <= 0x20 || c == 0x7F) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * Opens an HTTP(S) URL in the user's default Linux browser via {@code xdg-open}.
      */
     static void openUrl(String url) {
-        if (url == null || (!url.startsWith("https://") && !url.startsWith("http://"))) {
+        if (!isValidHttpUrl(url)) {
             return;
         }
+        String safeUrl = url.trim();
         try {
-            ProcessBuilder pb = new ProcessBuilder("xdg-open", url);
+            ProcessBuilder pb = new ProcessBuilder("xdg-open", safeUrl);
             pb.redirectOutput(ProcessBuilder.Redirect.DISCARD);
             pb.redirectError(ProcessBuilder.Redirect.DISCARD);
             pb.start();
         } catch (Exception e) {
-            AppLog.warn("UI", "Could not open URL: " + url);
+            AppLog.warn("UI", "Could not open URL: " + safeUrl);
         }
     }
 
     /**
-     * Probes the installed {@code ffmpeg} version string (first token after "ffmpeg version"),
-     * or returns {@code null} if {@code ffmpeg} is unavailable.
+     * Probes and caches the installed {@code ffmpeg} version string (first token after
+     * "ffmpeg version"), or returns {@code null} if {@code ffmpeg} is unavailable.
      */
     static String detectFfmpegVersion() {
+        if (ffmpegVersionProbed) {
+            return cachedFfmpegVersion;
+        }
+        String detected = null;
         Process p = null;
         try {
             ProcessBuilder pb = new ProcessBuilder("ffmpeg", "-version");
@@ -119,7 +155,7 @@ final class PlatformUtils {
                 if (firstLine != null && firstLine.startsWith("ffmpeg version ")) {
                     String rest = firstLine.substring("ffmpeg version ".length()).trim();
                     int sp = rest.indexOf(' ');
-                    return sp > 0 ? rest.substring(0, sp) : rest;
+                    detected = sp > 0 ? rest.substring(0, sp) : rest;
                 }
             }
         } catch (Exception ignored) {
@@ -128,7 +164,9 @@ final class PlatformUtils {
                 p.destroyForcibly();
             }
         }
-        return null;
+        cachedFfmpegVersion = detected;
+        ffmpegVersionProbed = true;
+        return detected;
     }
 
     /**

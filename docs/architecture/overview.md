@@ -2,13 +2,14 @@
 
 MMediatar is an offline, standalone single-repository desktop multi-track video editor built on the Java Virtual Machine using JavaFX 22.0.1 and native FFmpeg subprocesses. There are no external backend microservices or sibling repositories—all runtime interactions happen between the JVM desktop process and native Linux OS subsystems.
 
-## Scalability & Design Philosophy
+## Scalability, Privacy & Data Governance
 
-Although MMediatar began as a **work-in-progress hobby project**, its architecture is intentionally structured to scale gracefully as projects and media files grow:
-- **Subprocess Offloading:** Heavy transcoding, waveform downmixing, and multi-pass rendering run in external native `ffmpeg`/`ffprobe` processes rather than inside the JVM heap, keeping memory bounded and the UI responsive on multi-gigabyte video assets.
+Although MMediatar began as a **work-in-progress hobby project** aimed at solo editors, families, and small creative teams (~20 users), its architecture is intentionally structured to scale gracefully as projects and media files grow:
+- **Subprocess Offloading:** Heavy transcoding, waveform downmixing, and multi-pass rendering run in external native `ffmpeg`/`ffprobe` processes rather than inside the JVM heap, keeping memory bounded and the UI responsive on multi-gigabyte 4K/8K video assets.
 - **Single-Canvas Timeline Virtualization:** `TimelinePane` renders all 5 tracks and clips onto a single double-buffered 2D `Canvas` instead of instantiating thousands of JavaFX scene-graph nodes, enabling smooth scrubbing and zooming on dense timelines.
 - **Streaming Audio Waveforms:** Audio peaks are downsampled on the fly via FFmpeg (`-ac 1 -ar 50 -f s8 -`) so long audio tracks consume minimal RAM.
 - **Modular Packaging:** JPMS (`module-info.java`) + `jlink`/`jpackage` support self-contained distribution across Linux distributions.
+- **Local-First Privacy & Isolation:** Because MMediatar runs strictly offline inside each user's OS account with zero telemetry and no shared server database, cross-user data mix-up is structurally impossible. Each user's `.mediatar` project files are protected by an auto-generated 256-bit `SecureRandom` key stored locally with owner-only `0600` permissions (`WorkspaceStorage`). Small teams sharing `.mediatar` files across machines can coordinate via an explicit `MEDIATAR_PROJECT_KEY` override (see `.env.example`).
 
 ## System Context (C4 Context)
 

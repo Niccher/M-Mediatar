@@ -15,10 +15,12 @@ When launching MMediatar directly via `java` or through Maven, the following sys
 
 ### Environment Variables & CLI Flags
 
+See [.env.example](../../.env.example) for a copyable reference of all optional runtime environment variables.
+
 | Variable / Flag | Default | Description |
 |---|---|---|
 | `MEDIATAR_DEBUG=1` or `--debug` / `-d` | Off | Echo verbose debug logs and full stack traces to the terminal in addition to `~/.local/state/mediatar/mediatar.log`. |
-| `MEDIATAR_PROJECT_KEY` | Auto-generated 256-bit key | Optional Base64-encoded 32-byte AES key override for `.mediatar` project encryption/decryption. |
+| `MEDIATAR_PROJECT_KEY` | Auto-generated 256-bit `SecureRandom` key (`0600`) | Optional Base64-encoded 32-byte AES key override for `.mediatar` project encryption/decryption (generate with `openssl rand -base64 32`). Leave unset for normal per-user dynamic key generation. |
 | `XDG_STATE_HOME` | `~/.local/state` | Base directory for rolling activity logs (`mediatar/mediatar.log`). |
 
 ### Customizing Paths by Distribution
@@ -60,8 +62,8 @@ The export dialog provides fine-grained control over video rendering:
 | **Resolution** | 8K (7680×4320), 4K (3840×2160), 2K (2560×1440), **1080p (1920×1080)**, 720p (1280×720), 480p (854×480), 360p (640×360), 240p (426×240) | 1080p |
 | **Framerate** | 24, 25, **30**, 50, 60, 120 fps | 30 fps |
 | **Video Bitrate** | 500k, 1000k, 2000k, 3000k, **5000k**, 8000k, 10000k, 15000k, 20000k, 50000k | 5000k |
-| **Video Codec** | **libx264** (H.264), libx265 (HEVC), vp9, mpeg4, copy | libx264 |
-| **Audio Codec** | **aac**, mp3, flac, libvorbis, opus, pcm_s16le, copy | aac |
+| **Video Codec** | **libx264** (H.264), libx265 (HEVC), vp9, mpeg4 | libx264 |
+| **Audio Codec** | **aac**, mp3, flac, libvorbis, libopus, pcm_s16le, copy | aac |
 | **Audio Bitrate** | 64k, 96k, 128k, **192k**, 256k, 320k | 192k |
 | **Container Format** | **.mp4**, .mkv, .webm, .avi, .mov, .3gp, .mp3, .aac, .m4a, .flac, .ogg | .mp4 |
 

@@ -57,7 +57,7 @@ Project files in MMediatar are single-file encrypted archives with the extension
 ### Encryption Specification (`v2`)
 - **Cipher:** Authenticated AES-GCM (`AES/GCM/NoPadding`, 128-bit auth tag)
 - **Key Length:** 256-bit (32 bytes)
-- **Key Material:** Per-user `SecureRandom` key persisted in `WorkspaceStorage` (`java.util.prefs.Preferences`)
+- **Dynamic Key Material:** Generated dynamically on first run via `java.security.SecureRandom` and self-healed/mirrored with owner-only `0600` permissions across `~/.config/mediatar/project.key`, `~/.local/share/mediatar/project.key`, and Java `Preferences` (`WorkspaceStorage`). Supports an optional `MEDIATAR_PROJECT_KEY` env var override (see [../../.env.example](../../.env.example)) for sharing encrypted projects across a trusted small team.
 - **Header & IV:** 4-byte `"MDTR"` magic + `0x02` version (authenticated as AAD) + 12-byte random IV per save
 - **Payload:** UTF-8 encoded XML document (parsed with XXE/DOCTYPE protections; written atomically via sibling `.tmp` file)
 - **Legacy Read Fallback:** Pre-`v2` files remain readable and upgrade transparently to `v2` on next save

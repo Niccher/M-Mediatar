@@ -7,10 +7,10 @@
 #
 # Modes:
 #   --portable   (default) Single self-extracting Linux executable:
-#                dist/Mediatar-1.0.0-linux-<arch>.run (works on any distro)
+#                dist/Mediatar-<version>-linux-<arch>.run (works on any distro)
 #   --app-image  Standalone native directory: dist/Mediatar/bin/Mediatar
-#   --deb        Debian/Ubuntu package: dist/mediatar_1.0.0-1_<arch>.deb
-#   --rpm        Fedora/RHEL/openSUSE package: dist/mediatar-1.0.0-1.<arch>.rpm
+#   --deb        Debian/Ubuntu package: dist/mediatar_<version>_<arch>.deb
+#   --rpm        Fedora/RHEL/openSUSE package: dist/mediatar-<version>-1.<arch>.rpm
 # ==============================================================================
 set -euo pipefail
 
