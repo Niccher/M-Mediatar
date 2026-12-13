@@ -67,7 +67,7 @@ To completely reset the application environment and Maven compile artifacts:
 
 ```bash
 # Navigate to project root
-cd /home/niccher/NetBeansProjects/Mediatar
+cd /path/to/Mediatar
 
 # Clean build artifacts
 mvn clean

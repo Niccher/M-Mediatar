@@ -81,8 +81,8 @@ Project files in MMediatar are single-file encrypted archives with the extension
 <?xml version="1.0" encoding="UTF-8" standalone="no"?>
 <project version="1.0">
   <mediaPool>
-    <file>/home/user/Videos/clip1.mp4</file>
-    <file>/home/user/Music/song.mp3</file>
+    <file>/path/to/Videos/clip1.mp4</file>
+    <file>/path/to/Music/song.mp3</file>
   </mediaPool>
   <tracks>
     <track name="T1" type="TEXT">
@@ -103,7 +103,7 @@ Project files in MMediatar are single-file encrypted archives with the extension
     </track>
     <track name="V1" type="VIDEO">
       <clip>
-        <filePath>/home/user/Videos/clip1.mp4</filePath>
+        <filePath>/path/to/Videos/clip1.mp4</filePath>
         <start>0.0</start>
         <duration>12.5</duration>
         <offset>2.0</offset>
